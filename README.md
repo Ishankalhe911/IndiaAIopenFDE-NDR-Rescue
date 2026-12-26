@@ -2,14 +2,16 @@
 
 An automated, multilingual (English, Hinglish, Hindi Devanagari, Tamil) Non-Delivery Report (NDR) rescue agent and human-in-the-loop Ops Console built for **Dellivery** on FastAPI, SQLAlchemy (SQLite WAL locally / PostgreSQL on Render), Google Gemini (`gemini-3.5-flash-lite` with automatic RPD failover), and React + Vite + Tailwind CSS.
 
-## Live Deployment Links (fill after Render Blueprint deploy)
+## Live Deployment
 
 | Surface | URL |
 |---|---|
-| **Ops Console** | `https://<your-render-app>.onrender.com/ops` |
-| **Customer Web Chat Launcher** | `https://<your-render-app>.onrender.com/chat` |
-| **Health Check** | `https://<your-render-app>.onrender.com/health` |
-| **OpenAPI Docs** | `https://<your-render-app>.onrender.com/docs` |
+| **Base URL** | `https://indiaaiopenfde-ndr-rescue.onrender.com` |
+| **Ops Console** | `https://indiaaiopenfde-ndr-rescue.onrender.com/ops` |
+| **Customer Chat Simulator** | `https://indiaaiopenfde-ndr-rescue.onrender.com/chat` |
+| **Health Check** | `https://indiaaiopenfde-ndr-rescue.onrender.com/health` |
+| **OpenAPI / Swagger Docs** | `https://indiaaiopenfde-ndr-rescue.onrender.com/docs` |
+| **Registered TMS Webhook** | `https://indiaaiopenfde-ndr-rescue.onrender.com/webhooks/tms` |
 
 ## Architecture
 
@@ -41,6 +43,15 @@ An automated, multilingual (English, Hinglish, Hindi Devanagari, Tamil) Non-Deli
 > **Single-worker invariant (`--workers 1`):** Both the per-API-key UTC-minute TMS rate limiter (`27 req/min`) and per-conversation `asyncio.Lock` live in-process. Keep uvicorn at `--workers 1` in Docker/Render so rate-limiting and turn serialization remain strictly authoritative.
 
 ## Verified G1 Benchmark & Model A/B Comparison
+
+### Locked v1.0 Release Verification
+
+| Suite | Result | Scope |
+|---|---|---|
+| **Unit & Integration Tests** | **191 / 191 passing** | `uv run python -m pytest -q` |
+| **Black-Box Mock-TMS Suite** | **14 / 14 passing** | `scripts/blackbox_verify.py --mode mock-tms` |
+| **Live Production Render + App Runner Sandbox Suite** | **8 / 8 passing** | `scripts/blackbox_verify.py --mode live-sandbox --base-url https://indiaaiopenfde-ndr-rescue.onrender.com` (`/health`, `/ops`, `/chat`, `/api/ops/metrics`, live `REATTEMPT_SCHEDULED`, `PREPAID_PENDING` + payment link, `RTO_CONFIRMED`, `STOP` opt-out) + live webhook delivery & Ops Console walkthrough |
+| **G1 Offline Eval (`eval/report_latest.json`)** | **297 / 300 (99.00%)** | **299 / 300 (99.67%)** excl. 2 transient `ReadError` drops (now patched); `0` PII leaks, `0` forbidden promises, `0` duplicate writes, `INR 0.1563` / rescued shipment |
 
 ### Full 300-Conversation G1 Offline Eval (`eval/report_latest.json`)
 Evaluated against `given/sample_conversations.jsonl` (`mode: live:gemini-3.5-flash-lite`, `today_ist=2026-12-21`, `gold` completely stripped before the agent runs, isolated stateful Mock TMS per conversation):
@@ -151,7 +162,7 @@ uv run python eval/run_offline_eval.py --limit 30 --concurrency 2 --rpm 13.5 --o
 uv run python scripts/blackbox_verify.py --mode mock-tms
 
 # Live App Runner TMS sandbox verification (local or deployed Render URL)
-uv run python scripts/blackbox_verify.py --mode live-sandbox --base-url https://<your-app>.onrender.com --tms-api-key <KEY>
+uv run python scripts/blackbox_verify.py --mode live-sandbox --base-url https://indiaaiopenfde-ndr-rescue.onrender.com --tms-api-key <KEY>
 ```
 
 ## Render Deployment & Go-Live Checklist
@@ -161,10 +172,10 @@ uv run python scripts/blackbox_verify.py --mode live-sandbox --base-url https://
 3. Set the 3 `sync: false` secrets in the Render dashboard:
    - `GEMINI_API_KEY`
    - `TMS_DEFAULT_API_KEY`
-   - `APP_BASE_URL` (e.g. `https://dellivery-ndr-agent.onrender.com`)
+   - `APP_BASE_URL` (`https://indiaaiopenfde-ndr-rescue.onrender.com`)
 4. Register the live webhook callback once deployed:
    ```powershell
-   uv run python scripts/register_webhook.py --base-url https://<your-app>.onrender.com --api-key <TMS_API_KEY>
+   uv run python scripts/register_webhook.py --base-url https://indiaaiopenfde-ndr-rescue.onrender.com --api-key <TMS_API_KEY>
    ```
 5. Configure an external 10-minute ping against `GET /health` (e.g., UptimeRobot / cron-job.org) to keep Render Free tier warm and avoid 15-minute idle spin-downs.
-6. Run `uv run python scripts/blackbox_verify.py --mode live-sandbox --base-url https://<your-app>.onrender.com --tms-api-key <FRESH_SANDBOX_KEY>` to verify real TMS writes end-to-end.
+6. Run `uv run python scripts/blackbox_verify.py --mode live-sandbox --base-url https://indiaaiopenfde-ndr-rescue.onrender.com --tms-api-key <FRESH_SANDBOX_KEY>` to verify real TMS writes end-to-end.

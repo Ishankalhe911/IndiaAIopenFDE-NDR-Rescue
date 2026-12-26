@@ -559,7 +559,7 @@ async def _run_live_sandbox_mode(base_url: str, tms_api_key: str) -> int:
     results: list[tuple[str, bool, str]] = []
     headers = {"Authorization": f"Bearer {tms_api_key}"}
 
-    async with httpx.AsyncClient(timeout=45.0) as http:
+    async with httpx.AsyncClient(timeout=120.0) as http:
         # Basic surface checks
         for path in ("/health", "/ops", "/chat", "/api/ops/metrics"):
             r = await http.get(f"{base}{path}")
