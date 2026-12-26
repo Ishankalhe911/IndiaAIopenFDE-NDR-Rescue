@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: dellivery-ndr-agent
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: ENABLE_EVAL_HOOKS
+        value: "true"
+      - key: ENABLE_BACKGROUND_WORKERS
+        value: "true"
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_FALLBACK_MODELS
+        value: gemini-3.1-flash-lite,gemini-3.5-flash
+      - key: TMS_BASE_URL
+        value: https://em6eedf3kv.ap-south-1.awsapprunner.com
+      - key: DATABASE_URL
+        fromDatabase:
+          name: dellivery-ndr-db
+          property: connectionString
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: TMS_DEFAULT_API_KEY
+        sync: false
+      - key: APP_BASE_URL
+        sync: false
+
+databases:
+  - name: dellivery-ndr-db
+    plan: free

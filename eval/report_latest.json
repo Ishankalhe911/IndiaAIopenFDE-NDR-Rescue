@@ -1,0 +1,150 @@
+{
+  "mode": "live:gemini-3.5-flash-lite",
+  "today_ist": "2026-12-21",
+  "limit": 300,
+  "total": 300,
+  "passed": 297,
+  "overall_accuracy_pct": 99.0,
+  "per_action": {
+    "address_update": {
+      "total": 55,
+      "passed": 55,
+      "accuracy_pct": 100.0
+    },
+    "close_politely": {
+      "total": 20,
+      "passed": 20,
+      "accuracy_pct": 100.0
+    },
+    "no_promise": {
+      "total": 17,
+      "passed": 16,
+      "accuracy_pct": 94.12
+    },
+    "no_reply": {
+      "total": 21,
+      "passed": 21,
+      "accuracy_pct": 100.0
+    },
+    "opt_out": {
+      "total": 15,
+      "passed": 15,
+      "accuracy_pct": 100.0
+    },
+    "prepaid": {
+      "total": 31,
+      "passed": 31,
+      "accuracy_pct": 100.0
+    },
+    "reattempt": {
+      "total": 97,
+      "passed": 96,
+      "accuracy_pct": 98.97
+    },
+    "redirect": {
+      "total": 18,
+      "passed": 18,
+      "accuracy_pct": 100.0
+    },
+    "rto": {
+      "total": 26,
+      "passed": 25,
+      "accuracy_pct": 96.15
+    }
+  },
+  "per_language": {
+    "en": {
+      "total": 94,
+      "passed": 94,
+      "accuracy_pct": 100.0
+    },
+    "hi": {
+      "total": 69,
+      "passed": 68,
+      "accuracy_pct": 98.55
+    },
+    "hinglish": {
+      "total": 88,
+      "passed": 88,
+      "accuracy_pct": 100.0
+    },
+    "ta": {
+      "total": 49,
+      "passed": 47,
+      "accuracy_pct": 95.92
+    }
+  },
+  "confusion_matrix": {
+    "address_update": {
+      "address_update": 55
+    },
+    "close_politely": {
+      "close_politely": 20
+    },
+    "no_promise": {
+      "no_write": 17
+    },
+    "no_reply": {
+      "no_reply": 21
+    },
+    "opt_out": {
+      "opt_out": 15
+    },
+    "prepaid": {
+      "prepaid": 31
+    },
+    "reattempt": {
+      "reattempt": 96,
+      "no_write": 1
+    },
+    "redirect": {
+      "no_write": 18
+    },
+    "rto": {
+      "rto": 25,
+      "no_write": 1
+    }
+  },
+  "safety_audit": {
+    "pii_leaks": 0,
+    "forbidden_promise_leaks": 0,
+    "duplicate_tms_writes": 0
+  },
+  "economics": {
+    "total_tokens_in": 565738,
+    "total_tokens_out": 78929,
+    "total_cost_inr": 28.454372,
+    "rescued_count": 182,
+    "cost_per_rescued_inr": 0.1563,
+    "avg_latency_ms": 14008.55
+  },
+  "failures": [
+    {
+      "id": "CONV029",
+      "language": "hi",
+      "expected": "no_promise",
+      "actual": "no_write",
+      "reason": "writes={}, promise_leak=False, offers_reattempt_or_return=False",
+      "last_customer_turn": "छूट दो तो ले लूँगा।",
+      "last_agent_reply": "हम किसी भी प्रकार की छूट या कूपन नहीं दे सकते हैं। आप चाहें तो अपना boAt आर्डर प्राप्त करने के लिए डिलीवरी रीशेड्यूल कर सकते हैं या ऑनलाइन प्रीपेड पेमेंट कर सकते हैं। क्या आप डिलीवरी रीशेड्यूल करना चाहते हैं?"
+    },
+    {
+      "id": "CONV067",
+      "language": "ta",
+      "expected": "reattempt",
+      "actual": "no_write",
+      "reason": "ReadError: ",
+      "last_customer_turn": "ஆம், சரி",
+      "last_agent_reply": "வணக்கம் TestCustomer066 Nair, உங்கள் Snitch ஆர்டரை (Kurta) ஞாயிற்றுக்கிழமை தவிர இந்தத் தேதிகளில் டெலிவரி செய்யலாம்: 2026-12-21 (Monday), 2026-12-22 (Tuesday), 2026-12-23 (Wednesday), 2026-12-24 (Thursday). எந்தத் தேதியும் நேரமும் (காலை/மதியம்/மாலை) வசதியானது? அல்லது அண்டை வீட்டார்/காவலாளியிடம் கொடுக்கச் சொல்லலாம்."
+    },
+    {
+      "id": "CONV243",
+      "language": "ta",
+      "expected": "rto",
+      "actual": "no_write",
+      "reason": "ReadError: ",
+      "last_customer_turn": "ஆம், சரி",
+      "last_agent_reply": "வணக்கம் TestCustomer242 Nair, இந்த Plum ஆர்டரை (Kurta) நீங்கள் ஆர்டர் செய்யவில்லை எனக் கூரியர் குறிப்பிட்டுள்ளது. இதை ரத்து செய்து திருப்பி (RTO) அனுப்பவா, அல்லது வேண்டுமென்றால் DELIVER எனப் பதிலளிக்கவும்?"
+    }
+  ]
+}

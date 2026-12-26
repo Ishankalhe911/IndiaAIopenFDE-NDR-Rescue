@@ -1,0 +1,153 @@
+# Per-brand operational policy configuration (G2)
+# Enforced deterministically by the orchestrator and injected into prompt tone/language settings.
+
+default:
+  display_name: "Dellivery Partner Brand"
+  tone: "polite, clear, and concise"
+  default_language: "en"
+  supported_languages: ["en", "hinglish", "hi", "ta"]
+  allowed_actions:
+    - reattempt
+    - address_update
+    - prepaid
+    - rto
+    - opt_out
+  allow_neighbor_delivery: true
+  max_reattempt_days: 3
+  prioritize_prepaid_nudge: true
+  ops_contact: "Dellivery Support at 1800-120-DELV or help@dellivery.example"
+  brand_signature: "Dellivery Delivery Support"
+
+brands:
+  The Souled Store:
+    display_name: "The Souled Store"
+    tone: "friendly, upbeat, and casual-polite"
+    default_language: "hinglish"
+    supported_languages: ["en", "hinglish", "hi", "ta"]
+    allowed_actions: ["reattempt", "address_update", "prepaid", "rto", "opt_out"]
+    allow_neighbor_delivery: true
+    max_reattempt_days: 3
+    prioritize_prepaid_nudge: true
+    ops_contact: "Dellivery Ops Desk (1800-120-DELV / help@dellivery.example)"
+    brand_signature: "Dellivery Delivery Team for The Souled Store"
+
+  Bombay Shaving Co:
+    display_name: "Bombay Shaving Co"
+    tone: "crisp, professional, and courteous"
+    default_language: "en"
+    supported_languages: ["en", "hinglish", "hi", "ta"]
+    allowed_actions: ["reattempt", "address_update", "prepaid", "rto", "opt_out"]
+    allow_neighbor_delivery: true
+    max_reattempt_days: 3
+    prioritize_prepaid_nudge: true
+    ops_contact: "Dellivery Ops Desk (1800-120-DELV / help@dellivery.example)"
+    brand_signature: "Dellivery Delivery Team for Bombay Shaving Co"
+
+  boAt:
+    display_name: "boAt"
+    tone: "energetic, direct, and helpful"
+    default_language: "hinglish"
+    supported_languages: ["en", "hinglish", "hi", "ta"]
+    allowed_actions: ["reattempt", "address_update", "prepaid", "rto", "opt_out"]
+    allow_neighbor_delivery: true
+    max_reattempt_days: 3
+    prioritize_prepaid_nudge: true
+    ops_contact: "Dellivery Ops Desk (1800-120-DELV / help@dellivery.example)"
+    brand_signature: "Dellivery Delivery Team for boAt"
+
+  Lenskart Lite:
+    display_name: "Lenskart Lite"
+    tone: "reassuring, polite, and structured"
+    default_language: "en"
+    supported_languages: ["en", "hinglish", "hi", "ta"]
+    allowed_actions: ["reattempt", "address_update", "prepaid", "rto", "opt_out"]
+    allow_neighbor_delivery: true
+    max_reattempt_days: 3
+    prioritize_prepaid_nudge: true
+    ops_contact: "Dellivery Ops Desk (1800-120-DELV / help@dellivery.example)"
+    brand_signature: "Dellivery Delivery Team for Lenskart Lite"
+
+  Sugar Cosmetics:
+    display_name: "Sugar Cosmetics"
+    tone: "warm, attentive, and polite"
+    default_language: "en"
+    supported_languages: ["en", "hinglish", "hi", "ta"]
+    allowed_actions: ["reattempt", "address_update", "prepaid", "rto", "opt_out"]
+    allow_neighbor_delivery: true
+    max_reattempt_days: 3
+    prioritize_prepaid_nudge: true
+    ops_contact: "Dellivery Ops Desk (1800-120-DELV / help@dellivery.example)"
+    brand_signature: "Dellivery Delivery Team for Sugar Cosmetics"
+
+  Snitch:
+    display_name: "Snitch"
+    tone: "modern, brief, and polite"
+    default_language: "hinglish"
+    supported_languages: ["en", "hinglish", "hi", "ta"]
+    allowed_actions: ["reattempt", "address_update", "prepaid", "rto", "opt_out"]
+    allow_neighbor_delivery: true
+    max_reattempt_days: 3
+    prioritize_prepaid_nudge: true
+    ops_contact: "Dellivery Ops Desk (1800-120-DELV / help@dellivery.example)"
+    brand_signature: "Dellivery Delivery Team for Snitch"
+
+  Wakefit:
+    display_name: "Wakefit"
+    tone: "calm, courteous, and dependable"
+    default_language: "en"
+    supported_languages: ["en", "hinglish", "hi", "ta"]
+    allowed_actions: ["reattempt", "address_update", "prepaid", "rto", "opt_out"]
+    allow_neighbor_delivery: true
+    max_reattempt_days: 3
+    prioritize_prepaid_nudge: true
+    ops_contact: "Dellivery Ops Desk (1800-120-DELV / help@dellivery.example)"
+    brand_signature: "Dellivery Delivery Team for Wakefit"
+
+  Bewakoof:
+    display_name: "Bewakoof"
+    tone: "friendly, conversational, and polite"
+    default_language: "hinglish"
+    supported_languages: ["en", "hinglish", "hi", "ta"]
+    allowed_actions: ["reattempt", "address_update", "prepaid", "rto", "opt_out"]
+    allow_neighbor_delivery: true
+    max_reattempt_days: 3
+    prioritize_prepaid_nudge: true
+    ops_contact: "Dellivery Ops Desk (1800-120-DELV / help@dellivery.example)"
+    brand_signature: "Dellivery Delivery Team for Bewakoof"
+
+  Plum:
+    display_name: "Plum"
+    tone: "warm, gentle, and respectful"
+    default_language: "en"
+    supported_languages: ["en", "hinglish", "hi", "ta"]
+    allowed_actions: ["reattempt", "address_update", "prepaid", "rto", "opt_out"]
+    allow_neighbor_delivery: true
+    max_reattempt_days: 3
+    prioritize_prepaid_nudge: true
+    ops_contact: "Dellivery Ops Desk (1800-120-DELV / help@dellivery.example)"
+    brand_signature: "Dellivery Delivery Team for Plum"
+
+  Mamaearth:
+    display_name: "Mamaearth"
+    tone: "caring, respectful, and helpful"
+    default_language: "hi"
+    supported_languages: ["en", "hinglish", "hi", "ta"]
+    allowed_actions: ["reattempt", "address_update", "prepaid", "rto", "opt_out"]
+    allow_neighbor_delivery: true
+    max_reattempt_days: 3
+    prioritize_prepaid_nudge: true
+    ops_contact: "Dellivery Ops Desk (1800-120-DELV / help@dellivery.example)"
+    brand_signature: "Dellivery Delivery Team for Mamaearth"
+
+  # Reference strict profile for G2 unit tests & Ops Console demos (e.g., high-value brand disallowing address changes)
+  DemoStrictBrand:
+    display_name: "Demo Strict Brand"
+    tone: "formal and strict"
+    default_language: "en"
+    supported_languages: ["en", "hi"]
+    allowed_actions: ["reattempt", "rto", "opt_out"]
+    allow_neighbor_delivery: false
+    max_reattempt_days: 2
+    prioritize_prepaid_nudge: false
+    ops_contact: "Dellivery Priority Ops Desk (1800-120-DELV)"
+    brand_signature: "Dellivery Priority Support"
