@@ -235,7 +235,7 @@ class TmsClient:
                     json=json_body,
                     headers=headers,
                 )
-            except (httpx.TimeoutException, httpx.NetworkError) as exc:
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
                 last_status = None
                 logger.warning(
                     "TMS transport error on %s %s (attempt %d/%d): %s",

@@ -330,3 +330,57 @@ def test_rate_limiter_cooldown_capped_at_65_seconds():
     limiter = PerKeyRateLimiter(clock_fn=lambda: now)
     limiter.register_rate_limit("k", 120)
     assert limiter._buckets["k"].cooldown_until == pytest.approx(now + 65.0)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_reattempt_retries_remote_protocol_error_with_same_idempotency_key(
+    db_session_factory,
+):
+    from sqlalchemy import select
+
+    from app.db.models import TmsWrite
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    limiter = PerKeyRateLimiter(sleep_fn=fake_sleep)
+    awb = "DLVRPE01"
+    api_key = "tms_key_rpe"
+
+    async with db_session_factory() as session:
+        await ingest_ndr_payload(session, api_key, _make_ndr(awb), source="poll")
+        await session.commit()
+
+    route = respx.post(f"{BASE_URL}/v1/shipments/{awb}/reattempt").mock(
+        side_effect=[
+            httpx.RemoteProtocolError("Server disconnected without sending a response"),
+            httpx.Response(200, json={"awb": awb, "status": "REATTEMPT_SCHEDULED"}),
+        ]
+    )
+
+    async with (
+        TmsClient(BASE_URL, limiter, sleep_fn=fake_sleep) as client,
+        db_session_factory() as session,
+    ):
+        resp = await client.schedule_reattempt(
+            session,
+            api_key,
+            awb,
+            date="2026-12-28",
+            slot="morning",
+        )
+
+    assert resp["status"] == "REATTEMPT_SCHEDULED"
+    assert route.call_count == 2
+    keys = [req.headers["Idempotency-Key"] for req, _ in route.calls]
+    assert keys[0] == keys[1]
+
+    async with db_session_factory() as session:
+        writes = list((await session.execute(select(TmsWrite).where(TmsWrite.awb == awb))).scalars().all())
+        assert len(writes) == 1
+        assert writes[0].status == "succeeded"
+        tl = await list_timeline_events(session, awb)
+        assert [e.event_type for e in tl if e.event_type == "TMS_WRITE_OK"] == ["TMS_WRITE_OK"]
