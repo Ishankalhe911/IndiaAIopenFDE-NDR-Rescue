@@ -86,7 +86,7 @@ app/services/                  # Bonus voice_caller.py, reminders.py, background
 config/brands.yaml             # G2 per-brand tone, languages, allowed actions
 eval/                          # G1 300-conversation offline eval harness & JSON reports
 frontend/                      # M5 React + Tailwind Ops Console & WhatsApp Chat Simulator
-tests/ & scripts/blackbox_verify.py  # 232 pytest + 14/14 mock-tms + 8/8 live-sandbox
+tests/ & scripts/blackbox_verify.py  # 233 pytest + 14/14 mock-tms + 8/8 live-sandbox
 ```
 
 ## Verified G1 Benchmark & Model A/B Comparison
@@ -95,7 +95,7 @@ tests/ & scripts/blackbox_verify.py  # 232 pytest + 14/14 mock-tms + 8/8 live-sa
 
 | Suite | Result | Scope |
 |---|---|---|
-| **Unit & Integration Tests** | **232 / 232 passing** | `uv run python -m pytest -q` |
+| **Unit & Integration Tests** | **233 / 233 passing** | `uv run python -m pytest -q` |
 | **Black-Box Mock-TMS Suite** | **14 / 14 passing** | `scripts/blackbox_verify.py --mode mock-tms` |
 | **Live Production Render + App Runner Sandbox Suite** | **8 / 8 passing** | `scripts/blackbox_verify.py --mode live-sandbox --base-url https://indiaaiopenfde-ndr-rescue.onrender.com` (`/health`, `/ops`, `/chat`, `/api/ops/metrics`, live `REATTEMPT_SCHEDULED`, `PREPAID_PENDING` + payment link, `RTO_CONFIRMED`, `STOP` opt-out) + live webhook delivery & Ops Console walkthrough |
 | **Adversarial Live Hinglish / Tamil QA Matrix** | **12 / 12 passing** | Mid-sentence pincodes, cross-city blocks, Sunday/today guards, SKU/size/open-box refusals, phantom-confirm blocking, polite agent escalation vs. abuse |
@@ -170,6 +170,7 @@ Identical 30-conversation stratified slice across all 9 actions and all 4 langua
 | `POLL_START_BATCH_SIZE` | `5` | Max new conversations auto-started per on-demand `Poll Next 5 NDRs` batch |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./dellivery_ndr.db` | Neon Serverless PostgreSQL (`pool_pre_ping=True`) in production; auto-converts `postgres://` / `postgresql://` to `postgresql+asyncpg://` and strips `sslmode` / `channel_binding` |
 | `TMS_BASE_URL` | `https://em6eedf3kv.ap-south-1.awsapprunner.com` | Dellivery TMS API base URL (also supports `https://d2fx6o52qv8n2b.cloudfront.net`) |
+| `TMS_FALLBACK_BASE_URL` | *(blank by default)* | Optional secondary TMS host (e.g. `https://d2fx6o52qv8n2b.cloudfront.net`) for per-API-key `401` host fallback |
 | `TMS_DEFAULT_API_KEY` | *(secret)* | Default tenant API key for webhooks/poller (`sync: false` on Render) |
 | `GEMINI_API_KEY` | *(secret)* | Google Gemini API key (`sync: false` on Render) |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Primary LLM model |
