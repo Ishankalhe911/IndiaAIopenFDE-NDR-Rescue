@@ -55,6 +55,15 @@ const PILOT_BRANDS = [
 
 const QUEUE_PAGE_STEP = 150;
 
+function getNextValidWorkingDateIst(): string {
+  // Compute today's calendar date in Asia/Kolkata (UTC+05:30) and advance past Sunday.
+  const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+  if (nowIst.getUTCDay() === 0) {
+    nowIst.setUTCDate(nowIst.getUTCDate() + 1);
+  }
+  return nowIst.toISOString().slice(0, 10);
+}
+
 function formatTtr(seconds: number): string {
   if (!seconds || seconds <= 0) return '—';
   if (seconds < 60) return `${Math.round(seconds)}s`;
@@ -88,7 +97,7 @@ export default function OpsConsole() {
 
   // Manual resolution form state
   const [resolveAction, setResolveAction] = useState('reattempt');
-  const [resDate, setResDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [resDate, setResDate] = useState(getNextValidWorkingDateIst);
   const [resSlot, setResSlot] = useState('morning');
   const [resNote, setResNote] = useState('');
   const [resLine1, setResLine1] = useState('');
@@ -274,9 +283,9 @@ export default function OpsConsole() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+    <div className="min-h-screen lg:h-screen flex flex-col bg-slate-50 text-slate-900 lg:overflow-hidden">
       {/* Header + Toolbar */}
-      <header className="bg-slate-900 text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+      <header className="bg-slate-900 text-white px-5 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3">
           <div className="h-8 w-8 rounded-lg bg-emerald-500 flex items-center justify-center font-bold text-sm">
             D
@@ -327,7 +336,7 @@ export default function OpsConsole() {
       {/* Toast */}
       {toast && (
         <div
-          className={`px-5 py-2 text-xs font-medium flex items-center justify-between ${
+          className={`px-5 py-2 text-xs font-medium flex items-center justify-between shrink-0 ${
             toast.kind === 'ok'
               ? 'bg-emerald-50 text-emerald-800 border-b border-emerald-200'
               : 'bg-rose-50 text-rose-800 border-b border-rose-200'
@@ -341,7 +350,7 @@ export default function OpsConsole() {
       )}
 
       {/* KPI Strip */}
-      <section className="grid grid-cols-2 md:grid-cols-6 gap-3 px-5 py-3 bg-white border-b border-slate-200">
+      <section className="grid grid-cols-2 md:grid-cols-6 gap-3 px-5 py-3 bg-white border-b border-slate-200 shrink-0">
         <KpiCard icon={<Activity className="h-4 w-4 text-slate-500" />} label="Total Chats" value={String(metrics?.total_conversations ?? 0)} />
         <KpiCard
           icon={<CheckCircle2 className="h-4 w-4 text-emerald-600" />}
@@ -375,8 +384,8 @@ export default function OpsConsole() {
       {/* Main 3-column workspace */}
       <main className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
         {/* Left Queue */}
-        <aside className="lg:col-span-3 border-r border-slate-200 bg-white flex flex-col min-h-[420px]">
-          <div className="p-3 border-b border-slate-100 space-y-2">
+        <aside className="lg:col-span-3 border-r border-slate-200 bg-white flex flex-col min-h-[420px] lg:min-h-0 lg:h-full overflow-hidden">
+          <div className="p-3 border-b border-slate-100 space-y-2 shrink-0">
             <div className="flex flex-wrap gap-1">
               {STATUS_TABS.map((t) => (
                 <button
@@ -425,7 +434,7 @@ export default function OpsConsole() {
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+          <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100">
             {rows.length === 0 && (
               <div className="p-6 text-center text-xs text-slate-400">
                 No conversations yet. Click &ldquo;New Sandbox NDR&rdquo; or &ldquo;Poll TMS Now&rdquo;.
@@ -465,7 +474,7 @@ export default function OpsConsole() {
             ))}
           </div>
           {rows.length > 0 && (
-            <div className="px-3.5 py-2 border-t border-slate-100 bg-slate-50 flex items-center justify-between text-[10px] text-slate-500">
+            <div className="px-3.5 py-2 border-t border-slate-100 bg-slate-50 flex items-center justify-between text-[10px] text-slate-500 shrink-0">
               <span>
                 Showing {rows.length}
                 {metrics ? ` of ${metrics.total_conversations}` : ''}
@@ -483,14 +492,14 @@ export default function OpsConsole() {
         </aside>
 
         {/* Center Thread */}
-        <section className="lg:col-span-5 flex flex-col border-r border-slate-200 bg-slate-50 min-h-[420px]">
+        <section className="lg:col-span-5 flex flex-col border-r border-slate-200 bg-slate-50 min-h-[420px] lg:min-h-0 lg:h-full overflow-hidden">
           {!detail ? (
             <div className="flex-1 flex items-center justify-center text-sm text-slate-400">
               Select a conversation from the queue.
             </div>
           ) : (
             <>
-              <div className="bg-white px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="bg-white px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
                 <div>
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-semibold font-mono">{detail.awb}</span>
@@ -526,7 +535,7 @@ export default function OpsConsole() {
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-2.5">
                 {detail.messages.map((m) => {
                   const isCust = m.sender === 'customer';
                   const isOps = m.sender === 'ops';
@@ -554,7 +563,7 @@ export default function OpsConsole() {
 
               <form
                 onSubmit={handleSendOpsReply}
-                className="bg-white border-t border-slate-200 px-3 py-2.5 flex gap-2"
+                className="bg-white border-t border-slate-200 px-3 py-2.5 flex gap-2 shrink-0"
               >
                 <input
                   value={opsReply}
@@ -575,7 +584,7 @@ export default function OpsConsole() {
         </section>
 
         {/* Right Panel: Manual Resolution + M4 Timeline */}
-        <aside className="lg:col-span-4 bg-white overflow-y-auto p-4 space-y-5">
+        <aside className="lg:col-span-4 bg-white min-h-0 lg:h-full overflow-y-auto p-4 space-y-5">
           {/* Manual TMS Resolution */}
           <div className="rounded-xl border border-slate-200 p-4 space-y-3">
             <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
