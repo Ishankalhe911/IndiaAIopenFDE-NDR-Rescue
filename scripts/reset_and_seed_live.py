@@ -11,7 +11,7 @@ import asyncio
 import json
 import os
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -19,7 +19,7 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-IST = UTC + timedelta(hours=5, minutes=30)
+IST = timezone(timedelta(hours=5, minutes=30))
 DEFAULT_BASE_URL = "https://indiaaiopenfde-ndr-rescue.onrender.com"
 DEFAULT_TMS_BASE = "https://em6eedf3kv.ap-south-1.awsapprunner.com"
 
@@ -204,13 +204,23 @@ async def _create_sandbox_ndr(
     return str(resp.json()["awb"])
 
 
-async def _seed_conversations(base_url: str, tms_base: str, count: int) -> None:
+async def _seed_conversations(
+    base_url: str,
+    tms_base: str,
+    count: int,
+    *,
+    start_from: int = 1,
+    turn_delay: float = 4.5,
+) -> None:
     plan = _build_scenario_plan(count)
-    print(f"Seeding {len(plan)} live conversations against {base_url} ...")
+    start_idx = max(1, start_from)
+    print(f"Seeding {len(plan)} live conversations (starting at #{start_idx}) against {base_url} ...")
     async with httpx.AsyncClient(timeout=90.0) as http:
         api_key = ""
         for idx, scenario in enumerate(plan, start=1):
-            if idx == 1 or (idx - 1) % 12 == 0:
+            if idx < start_idx:
+                continue
+            if not api_key or (idx - 1) % 12 == 0:
                 api_key = await _create_tenant_key(http, tms_base)
                 print(f"  [tenant rotated @ #{idx}]")
 
@@ -236,6 +246,8 @@ async def _seed_conversations(base_url: str, tms_base: str, count: int) -> None:
                         json={"text": turn},
                     )
                     r_msg.raise_for_status()
+                    if turn_delay > 0:
+                        await asyncio.sleep(turn_delay)
                 print(f"  [{idx:02d}/{len(plan)}] {scenario['kind']:<10} {scenario['lang']:<8} awb={awb}")
             except Exception as exc:  # noqa: BLE001 — keep seeding remaining rows
                 print(f"  [{idx:02d}/{len(plan)}] ERROR {scenario['kind']}: {type(exc).__name__}: {exc}")
@@ -261,6 +273,18 @@ async def _main() -> int:
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--tms-base-url", default=DEFAULT_TMS_BASE)
     parser.add_argument("--count", type=int, default=40)
+    parser.add_argument(
+        "--start-from",
+        type=int,
+        default=1,
+        help="1-indexed scenario number to resume from (default: 1)",
+    )
+    parser.add_argument(
+        "--turn-delay",
+        type=float,
+        default=4.5,
+        help="Seconds to sleep after each /messages POST (default: 4.5s ~= 12-13 RPM)",
+    )
     args = parser.parse_args()
 
     if args.wipe_all:
@@ -275,6 +299,8 @@ async def _main() -> int:
             args.base_url.strip().rstrip("/"),
             args.tms_base_url.strip().rstrip("/"),
             args.count,
+            start_from=args.start_from,
+            turn_delay=args.turn_delay,
         )
     return 0
 
