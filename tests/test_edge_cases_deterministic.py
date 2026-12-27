@@ -544,7 +544,7 @@ async def test_partial_address_across_turns_retains_line1_and_commits(db_session
     llm = FakeLlmClient(
         [
             AgentTurnOutput(intent="address_update", detected_language="en", reply_text="Please share your 6-digit pincode."),
-            AgentTurnOutput(intent="address_update", detected_language="en", reply_text="Confirm [ADDR_LINE1], [PINCODE]?"),
+            # Turn 2 (bare "411021") is deterministically staged without calling the LLM.
             AgentTurnOutput(intent="address_update", detected_language="en", confirms_pending=True, reply_text="Updated!"),
         ]
     )
@@ -1113,6 +1113,239 @@ async def test_gemini_read_error_retries_and_succeeds(monkeypatch):
     assert sleep_calls == [0.5]
     assert result.output.intent == "reattempt"
     assert result.output.confirms_pending is True
+
+
+# ===========================================================================
+# 5. v1.1-polish Regression Tests
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_v11_bare_pincode_routes_to_address_update_not_rto(db_session_factory):
+    awb = "DLVPINV11"
+    _mock_ndr_and_shipment(awb, reason_code="ADDRESS_ISSUE", orig_city="Delhi", orig_pincode="110001")
+    respx.get(f"{TMS_BASE}/v1/pincodes/110099").mock(
+        return_value=httpx.Response(200, json={"pincode": "110099", "valid": True, "serviceable": False})
+    )
+    pin_ok_route = respx.get(f"{TMS_BASE}/v1/pincodes/110079").mock(
+        return_value=httpx.Response(200, json={"pincode": "110079", "valid": True, "serviceable": True})
+    )
+    rto_route = respx.post(f"{TMS_BASE}/v1/shipments/{awb}/rto").mock(
+        return_value=httpx.Response(200, json={"awb": awb, "status": "RTO_CONFIRMED"})
+    )
+    addr_route = respx.post(f"{TMS_BASE}/v1/shipments/{awb}/address").mock(
+        return_value=httpx.Response(200, json={"awb": awb, "status": "NDR"})
+    )
+    # Even if LLM would have misclassified as RTO, bare pincodes MUST bypass LLM and stay on ADDRESS_UPDATE.
+    llm = FakeLlmClient(
+        [
+            AgentTurnOutput(intent="rto", detected_language="en", reply_text="Should I cancel?"),
+            AgentTurnOutput(intent="address_update", detected_language="en", confirms_pending=True, reply_text="Saved!"),
+        ]
+    )
+    app, tms = _make_app(llm)
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        cid = (await http.post("/api/eval/conversations", json={"awb": awb, "tms_api_key": API_KEY})).json()["conversation_id"]
+        # Turn 1: full address + unserviceable 110099
+        await http.post(f"/api/eval/conversations/{cid}/messages", json={"text": "Flat 12B, Green Park, pin 110099"})
+        # Turn 2: bare 5-digit typo "11079" -> explicitly asks for valid 6-digit pincode, NOT "not serviceable"
+        m2 = (await http.post(f"/api/eval/conversations/{cid}/messages", json={"text": "11079"})).json()["messages"][0]["text"]
+        assert "6-digit" in m2
+        assert "don't currently deliver" not in m2.lower()
+        # Turn 3: bare "110079" -> deterministically stages address_update (NOT RTO!)
+        m3 = (await http.post(f"/api/eval/conversations/{cid}/messages", json={"text": "110079"})).json()["messages"][0]["text"]
+        assert "110079" in m3
+        assert "Flat 12B, Green Park" in m3
+        assert "confirm" in m3.lower()
+        assert pin_ok_route.call_count == 1
+        assert rto_route.call_count == 0
+        # Turn 4: confirm commits address update
+        await http.post(f"/api/eval/conversations/{cid}/messages", json={"text": "Yes, correct"})
+        assert addr_route.call_count == 1
+        assert rto_route.call_count == 0
+    await tms.aclose()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_v11_negation_prefix_blocks_commit_and_updates_draft(db_session_factory):
+    awb = "DLVNEGV11"
+    _mock_ndr_and_shipment(awb, reason_code="ADDRESS_ISSUE", orig_city="Delhi", orig_pincode="110001")
+    respx.get(f"{TMS_BASE}/v1/pincodes/110016").mock(
+        return_value=httpx.Response(200, json={"pincode": "110016", "valid": True, "serviceable": True})
+    )
+    respx.get(f"{TMS_BASE}/v1/pincodes/110079").mock(
+        return_value=httpx.Response(200, json={"pincode": "110079", "valid": True, "serviceable": True})
+    )
+    addr_route = respx.post(f"{TMS_BASE}/v1/shipments/{awb}/address").mock(
+        return_value=httpx.Response(200, json={"awb": awb, "status": "NDR"})
+    )
+    llm = FakeLlmClient(
+        [
+            AgentTurnOutput(intent="address_update", detected_language="en", reply_text="Confirm old?"),
+            # Bug simulation: LLM erroneously sets confirms_pending=True on a "no change my..." message!
+            AgentTurnOutput(intent="address_update", detected_language="en", confirms_pending=True, reply_text="Done!"),
+            AgentTurnOutput(intent="address_update", detected_language="en", confirms_pending=True, reply_text="Updated!"),
+        ]
+    )
+    app, tms = _make_app(llm)
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        cid = (await http.post("/api/eval/conversations", json={"awb": awb, "tms_api_key": API_KEY})).json()["conversation_id"]
+        await http.post(f"/api/eval/conversations/{cid}/messages", json={"text": "House 9, Hauz Khas, pin 110016"})
+        m2 = (
+            await http.post(
+                f"/api/eval/conversations/{cid}/messages",
+                json={"text": "no change my delivery location to Flat 12B Green Park, 110079"},
+            )
+        ).json()["messages"][0]["text"]
+        assert addr_route.call_count == 0
+        assert "Flat 12B Green Park" in m2
+        assert "change my delivery location" not in m2.lower()
+        assert "110079" in m2
+        assert "confirm" in m2.lower()
+
+        await http.post(f"/api/eval/conversations/{cid}/messages", json={"text": "Yes, correct"})
+        assert addr_route.call_count == 1
+        sent = addr_route.calls[0].request.read().decode("utf-8")
+        assert "Flat 12B Green Park" in sent
+        assert "110079" in sent
+    await tms.aclose()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_v11_polite_no_affirmation_still_commits_pending_draft(db_session_factory):
+    awb = "DLVPOLNO1"
+    _mock_ndr_and_shipment(awb, reason_code="CUSTOMER_NOT_REACHABLE")
+    reattempt_route = respx.post(f"{TMS_BASE}/v1/shipments/{awb}/reattempt").mock(
+        return_value=httpx.Response(200, json={"awb": awb, "status": "REATTEMPT_SCHEDULED"})
+    )
+    llm = FakeLlmClient(
+        [
+            AgentTurnOutput(
+                intent="reattempt",
+                detected_language="en",
+                day_offset=1,
+                slot="morning",
+                reply_text="Confirm tomorrow morning?",
+            ),
+            AgentTurnOutput(
+                intent="reattempt",
+                detected_language="en",
+                confirms_pending=True,
+                reply_text="Scheduled!",
+            ),
+        ]
+    )
+    app, tms = _make_app(llm)
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        cid = (await http.post("/api/eval/conversations", json={"awb": awb, "tms_api_key": API_KEY})).json()["conversation_id"]
+        await http.post(f"/api/eval/conversations/{cid}/messages", json={"text": "Deliver tomorrow morning"})
+        await http.post(f"/api/eval/conversations/{cid}/messages", json={"text": "No problem, go ahead"})
+        assert reattempt_route.call_count == 1
+    await tms.aclose()
+
+
+def test_v11_address_line_hygiene_strips_instruction_fillers_and_dup_pin():
+    cases = [
+        ("no only Flat 12B Green Park, 110079", "Flat 12B Green Park", "110079"),
+        ("no change my delivery location to Flat 12B Green Park, 110079", "Flat 12B Green Park", "110079"),
+        ("update address to B-14 Sector 18 110079, pin 110079", "B-14 Sector 18", "110079"),
+        ("deliver to House 44 Lane 2, 110079", "House 44 Lane 2", "110079"),
+        ("send to Plot 8 Vasant Vihar, 110079", "Plot 8 Vasant Vihar", "110079"),
+    ]
+    for raw, expected_line1, expected_pin in cases:
+        vault = init_pii_vault("Riya Verma", "9876543210", "Old House 1")
+        res = parse_and_mask_turn(raw, vault, awaiting_address=True)
+        assert res.line1 == expected_line1, f"{raw!r} -> {res.line1!r}"
+        assert res.pincode == expected_pin, f"{raw!r} -> {res.pincode!r}"
+        assert expected_pin not in (res.line1 or "")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_v11_cross_city_escalated_event_and_no_dup_outbound_sent(db_session_factory):
+    awb = "DLVXEVV11"
+    _mock_ndr_and_shipment(awb, reason_code="ADDRESS_ISSUE", orig_city="Mumbai", orig_pincode="400013")
+    respx.get(f"{TMS_BASE}/v1/pincodes/411057").mock(
+        return_value=httpx.Response(200, json={"pincode": "411057", "valid": True, "serviceable": True})
+    )
+    app, tms = _make_app(FakeLlmClient([]))
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        # Simulate concurrent duplicate start_conversation calls for the same AWB
+        r1, r2 = await asyncio.gather(
+            http.post("/api/eval/conversations", json={"awb": awb, "tms_api_key": API_KEY}),
+            http.post("/api/eval/conversations", json={"awb": awb, "tms_api_key": API_KEY}),
+        )
+        cid1 = r1.json()["conversation_id"]
+        cid2 = r2.json()["conversation_id"]
+        assert cid1 == cid2
+
+        await http.post(
+            f"/api/eval/conversations/{cid1}/messages",
+            json={"text": "402 Sai Residency, near D-Mart, pin 411057"},
+        )
+
+    async with db_session_factory() as session:
+        tl = await list_timeline_events(session, awb)
+        outbound = [e for e in tl if e.event_type == "OUTBOUND_SENT"]
+        assert len(outbound) == 1
+        escalated = [e for e in tl if e.event_type == "ESCALATED"]
+        assert len(escalated) == 1
+        assert escalated[0].detail_json == {
+            "reason": "cross_city_address",
+            "orig_metro": "Mumbai",
+            "target_metro": "Pune",
+        }
+        assert "402 Sai Residency" not in str(escalated[0].detail_json)
+    await tms.aclose()
+
+
+@pytest.mark.asyncio
+async def test_v11_ops_conversations_limit_and_sql_search(db_session_factory):
+    from app.db.repository import create_conversation, upsert_shipment_if_new
+
+    async with db_session_factory() as session:
+        for i in range(5):
+            awb = f"DLVSCALE{i}"
+            brand = "Wakefit" if i == 3 else "boAt"
+            await upsert_shipment_if_new(
+                session,
+                awb=awb,
+                ndr_id=f"NDR-{i}",
+                tms_api_key=API_KEY,
+                brand=brand,
+                reason_code="CUSTOMER_NOT_REACHABLE",
+                courier_remark=None,
+                attempt_no=1,
+                attempted_at=None,
+                payment_mode="COD",
+                cod_amount=999,
+                items=[],
+                orig_city="Delhi",
+                orig_pincode="110001",
+                preferred_language="en",
+            )
+            await create_conversation(
+                session,
+                awb=awb,
+                tms_api_key=API_KEY,
+                language="en",
+                pii_vault=init_pii_vault("Test User", "9876543210", "Line 1"),
+            )
+        await session.commit()
+
+    app, tms = _make_app(FakeLlmClient([]))
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        limited = (await http.get("/api/ops/conversations?limit=2&offset=0")).json()
+        assert len(limited) == 2
+        assert "messages" not in limited[0]
+
+        found = (await http.get("/api/ops/conversations?search=wakefit")).json()
+        assert len(found) == 1
+        assert found[0]["awb"] == "DLVSCALE3"
+    await tms.aclose()
 
 
 

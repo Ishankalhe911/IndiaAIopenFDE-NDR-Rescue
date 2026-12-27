@@ -141,6 +141,21 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export function formatIstTime(iso: string | null | undefined, withSeconds = false): string {
+  if (!iso) return '';
+  const hasTz = /[zZ]|[+-]\d{2}:?\d{2}$/.test(iso);
+  const d = new Date(hasTz ? iso : `${iso}Z`);
+  if (Number.isNaN(d.getTime())) return '';
+  const formatted = d.toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(withSeconds ? { second: '2-digit' } : {}),
+    hour12: true,
+  });
+  return `${formatted} IST`;
+}
+
 export const api = {
   createSandboxChat: (body: {
     reason_code: string;

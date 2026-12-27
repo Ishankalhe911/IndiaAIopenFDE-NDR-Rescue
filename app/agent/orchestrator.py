@@ -31,9 +31,12 @@ from app.agent.validators import (
 from app.config.brands import BrandPolicy, get_brand_policy
 from app.db.models import Conversation, Shipment, ensure_utc, utcnow
 from app.db.repository import (
+    _get_conv_lock,
     create_conversation,
+    get_latest_conversation_by_awb,
     get_shipment,
     list_messages,
+    list_timeline_events,
     locked_conversation,
     record_timeline_event,
     upsert_shipment_if_new,
@@ -67,6 +70,38 @@ _RESOLVED_ACK_RE = re.compile(
     r"shukriya|dhanyavaad|हाँ,?\s*सही\s*है|धन्यवाद|ஆம்,?\s*சரி|நன்றி)[\s.!?,।]*$",
     re.IGNORECASE,
 )
+
+# Negation/correction prefix followed by more text MUST NEVER confirm a pending draft.
+_NEGATION_PREFIX_RE = re.compile(
+    r"^\s*(?:no|nahi|na|nope|not|galat|wrong)\b(?:\s+|[,;:\-]+\s*)\S",
+    re.IGNORECASE,
+)
+_POLITE_NO_CONFIRM_RE = re.compile(
+    r"^\s*no\s+(?:problem|problems|worries|worry|issue|issues|"
+    r"change(?:s)?\s+(?:needed|required)|"
+    r"change(?:s)?\s*[,;.]\s*(?:yes|haan|ok|okay|confirm|go\s+ahead|proceed))\b",
+    re.IGNORECASE,
+)
+
+_BARE_PIN_FILLER_WORDS = frozenset(
+    {
+        "sorry", "maaf", "kijiye", "this", "is", "the", "one", "my", "new",
+        "correct", "right", "pin", "code", "pincode", "try", "use", "it",
+        "its", "hai", "ye", "yeh", "mera", "sahi", "wala", "please", "pls",
+        "ok", "okay", "oh", "wait", "actually", "here", "you", "go", "only",
+        "for", "that", "number", "no", "not", "instead", "take", "check",
+        "पिन", "पिनकोड", "कोड", "है", "सही", "मेरा", "यह", "माफ़", "माफ", "कीजिए",
+        "மன்னிக்கவும்", "பின்கோடு", "பின்", "கோடு", "சரி", "இது", "புதிய",
+    }
+)
+_NON_WORD_UNICODE_RE = re.compile(r"[^\w\u0900-\u097F\u0B80-\u0BFF]+")
+
+
+def _is_bare_pincode_reply(text: str, pincode: str) -> bool:
+    """Return True when a turn contains only a pincode plus short conversational filler."""
+    stripped = re.sub(rf"(?<!\d){re.escape(pincode)}(?!\d)", " ", text.casefold(), count=1)
+    tokens = [t for t in _NON_WORD_UNICODE_RE.sub(" ", stripped).split() if t]
+    return len(tokens) <= 8 and all(t in _BARE_PIN_FILLER_WORDS for t in tokens)
 
 _OPT_OUT_ACK: dict[str, str] = {
     "en": "You have been unsubscribed from delivery messages for this order. You won't receive any more messages from us.",
@@ -318,63 +353,78 @@ class ConversationOrchestrator:
             shipment.next_attempt_json = ship_detail.next_attempt.model_dump()
 
         now = self._now()
-        brand_policy = get_brand_policy(shipment.brand)
-        lang = resolve_opening_language(shipment.preferred_language, brand_policy)
-        pii_vault = init_pii_vault(cust_name, cust_phone, orig_line1)
+        async with _get_conv_lock(f"start:{shipment.awb}"):
+            existing_events = await list_timeline_events(session, shipment.awb)
+            already_sent_outbound = any(e.event_type == "OUTBOUND_SENT" for e in existing_events)
+            if already_sent_outbound:
+                existing_conv = await get_latest_conversation_by_awb(session, shipment.awb)
+                if existing_conv is not None:
+                    existing_msgs = await list_messages(session, existing_conv.id, limit=5)
+                    opener_msgs = [
+                        {"text": m.display_text} for m in existing_msgs if m.sender == "ai"
+                    ]
+                    return {
+                        "conversation_id": existing_conv.id,
+                        "messages": opener_msgs[:1],
+                    }
 
-        conv = await create_conversation(
-            session,
-            awb=shipment.awb,
-            tms_api_key=tms_api_key,
-            language=lang,
-            pii_vault=pii_vault,
-        )
-        conv.first_contacted_at = now
-        conv.last_agent_msg_at = now
-        conv.agent_state = build_default_agent_state(
-            tms_status=shipment.tms_status,
-            ndr_open=shipment.ndr_status == "open",
-            payment_link=shipment.payment_link,
-        )
+            brand_policy = get_brand_policy(shipment.brand)
+            lang = resolve_opening_language(shipment.preferred_language, brand_policy)
+            pii_vault = init_pii_vault(cust_name, cust_phone, orig_line1)
 
-        if shipment.opted_out:
-            conv.status = "opted_out"
-            conv.outcome_action = "opt_out"
-            conv.rescued = False
-            conv.resolved_at = now
-            self._sync_agent_state(
-                conv,
-                shipment,
-                phase="CLOSED_OPT_OUT",
-                last_turn_event="CLOSED_OPT_OUT",
+            conv = await create_conversation(
+                session,
+                awb=shipment.awb,
+                tms_api_key=tms_api_key,
+                language=lang,
+                pii_vault=pii_vault,
+            )
+            conv.first_contacted_at = now
+            conv.last_agent_msg_at = now
+            conv.agent_state = build_default_agent_state(
+                tms_status=shipment.tms_status,
+                ndr_open=shipment.ndr_status == "open",
+                payment_link=shipment.payment_link,
+            )
+
+            if shipment.opted_out:
+                conv.status = "opted_out"
+                conv.outcome_action = "opt_out"
+                conv.rescued = False
+                conv.resolved_at = now
+                self._sync_agent_state(
+                    conv,
+                    shipment,
+                    phase="CLOSED_OPT_OUT",
+                    last_turn_event="CLOSED_OPT_OUT",
+                )
+                await session.commit()
+                return {"conversation_id": conv.id, "messages": []}
+
+            valid_dates = get_valid_reattempt_dates(
+                now_ist=now,
+                max_days=brand_policy.max_reattempt_days,
+            )
+            opener_masked = build_opening_message(shipment, brand_policy, valid_dates, lang)
+            opener_display = rehydrate_text(opener_masked, conv.pii_vault_json)
+
+            await self._save_msg(
+                session,
+                conversation_id=conv.id,
+                sender="ai",
+                masked_text=opener_masked,
+                display_text=opener_display,
+                intent="opener",
+            )
+            await record_timeline_event(
+                session,
+                awb=shipment.awb,
+                conversation_id=conv.id,
+                event_type="OUTBOUND_SENT",
+                detail={"language": lang, "reason_code": shipment.reason_code},
             )
             await session.commit()
-            return {"conversation_id": conv.id, "messages": []}
-
-        valid_dates = get_valid_reattempt_dates(
-            now_ist=now,
-            max_days=brand_policy.max_reattempt_days,
-        )
-        opener_masked = build_opening_message(shipment, brand_policy, valid_dates, lang)
-        opener_display = rehydrate_text(opener_masked, conv.pii_vault_json)
-
-        await self._save_msg(
-            session,
-            conversation_id=conv.id,
-            sender="ai",
-            masked_text=opener_masked,
-            display_text=opener_display,
-            intent="opener",
-        )
-        await record_timeline_event(
-            session,
-            awb=shipment.awb,
-            conversation_id=conv.id,
-            event_type="OUTBOUND_SENT",
-            detail={"language": lang, "reason_code": shipment.reason_code},
-        )
-        await session.commit()
-        return {"conversation_id": conv.id, "messages": [{"text": opener_display}]}
+            return {"conversation_id": conv.id, "messages": [{"text": opener_display}]}
 
     async def _execute_opt_out(
         self,
@@ -519,6 +569,10 @@ class ConversationOrchestrator:
                 return {"messages": [{"text": handoff_msg}]}
 
             # --- Local Pincode Check (whenever a pincode candidate was extracted) ---
+            bare_pin_reply = bool(
+                parse_result.pincode is not None
+                and _is_bare_pincode_reply(text, parse_result.pincode)
+            )
             if parse_result.pincode is not None and brand_policy.is_action_allowed("address_update"):
                 is_fmt_ok, clean_pin, _ = validate_pincode_format(parse_result.pincode)
                 if not is_fmt_ok or clean_pin is None:
@@ -575,6 +629,23 @@ class ConversationOrchestrator:
                         phase="OPEN",
                         last_turn_event="OPEN_TURN",
                     )
+                    # Standalone invalid-length pincode (e.g. "11079") deterministically asks for 6 digits.
+                    if awaiting_address and bare_pin_reply:
+                        conv.pending_action = None
+                        conv.pending_payload_json = None
+                        conv.status = "active"
+                        fmt_msg = _format_invalid_pincode_msg(conv.language, "invalid_format")
+                        await self._save_msg(
+                            session,
+                            conversation_id=conv.id,
+                            sender="ai",
+                            masked_text=fmt_msg,
+                            display_text=fmt_msg,
+                            intent="address_update",
+                        )
+                        conv.last_agent_msg_at = now
+                        await session.commit()
+                        return {"messages": [{"text": fmt_msg}]}
                 else:
                     pin_res = await self.tms_client.check_pincode(conv.tms_api_key, clean_pin)
                     await record_timeline_event(
@@ -616,6 +687,17 @@ class ConversationOrchestrator:
                                     "target_metro": target_metro,
                                 },
                             )
+                            await record_timeline_event(
+                                session,
+                                awb=conv.awb,
+                                conversation_id=conv.id,
+                                event_type="ESCALATED",
+                                detail={
+                                    "reason": "cross_city_address",
+                                    "orig_metro": orig_metro,
+                                    "target_metro": target_metro,
+                                },
+                            )
                             self._sync_agent_state(
                                 conv,
                                 shipment,
@@ -647,6 +729,50 @@ class ConversationOrchestrator:
                             return {"messages": [{"text": rehydrate_text(cross_block, conv.pii_vault_json)}]}
                         conv.collected_slots_json["pincode_status"] = "serviceable"
                         conv.collected_slots_json["verified_pincode"] = clean_pin
+                        flag_modified(conv, "collected_slots_json")
+                        # Bare 6-digit pincode while awaiting address deterministically stages ADDRESS_UPDATE
+                        # (0 LLM calls so it can NEVER be misclassified as RTO).
+                        if (
+                            awaiting_address
+                            and bare_pin_reply
+                            and conv.pii_vault_json.get("new_line1")
+                            and "address_update" not in conv.committed_actions_json
+                        ):
+                            city = str(conv.pii_vault_json.get("new_city") or shipment.orig_city)
+                            conv.pending_action = "address_update"
+                            conv.pending_payload_json = {"city": city, "pincode": clean_pin}
+                            conv.status = "awaiting_confirm"
+                            self._sync_agent_state(
+                                conv,
+                                shipment,
+                                phase="AWAITING_CONFIRMATION",
+                                last_turn_event="STAGED_ADDRESS_UPDATE",
+                            )
+                            stage_block = render_state_block(
+                                "STAGED_ADDRESS_UPDATE",
+                                language=conv.language,
+                                tone=brand_policy.tone,
+                                brand=brand_policy.display_name,
+                                item_summary=self._summarize_items(shipment),
+                                cod_amount=shipment.cod_amount,
+                                pending_payload=dict(conv.pending_payload_json),
+                                pii_vault=self._masked_addr_vault(conv.pii_vault_json),
+                                ops_contact=brand_policy.ops_contact,
+                                orig_city=shipment.orig_city,
+                                current_pincode=clean_pin,
+                            )
+                            stage_display = rehydrate_text(stage_block, conv.pii_vault_json)
+                            await self._save_msg(
+                                session,
+                                conversation_id=conv.id,
+                                sender="ai",
+                                masked_text=stage_block,
+                                display_text=stage_display,
+                                intent="address_update",
+                            )
+                            conv.last_agent_msg_at = now
+                            await session.commit()
+                            return {"messages": [{"text": stage_display}]}
                     else:
                         new_pin_count = int(conv.retry_counters_json.get("pincode", 0)) + 1
                         conv.retry_counters_json["pincode"] = new_pin_count
@@ -693,6 +819,22 @@ class ConversationOrchestrator:
                             phase="OPEN",
                             last_turn_event="OPEN_TURN",
                         )
+                        if awaiting_address and bare_pin_reply:
+                            conv.pending_action = None
+                            conv.pending_payload_json = None
+                            conv.status = "active"
+                            unserv_msg = _format_invalid_pincode_msg(conv.language, "not_serviceable")
+                            await self._save_msg(
+                                session,
+                                conversation_id=conv.id,
+                                sender="ai",
+                                masked_text=unserv_msg,
+                                display_text=unserv_msg,
+                                intent="address_update",
+                            )
+                            conv.last_agent_msg_at = now
+                            await session.commit()
+                            return {"messages": [{"text": unserv_msg}]}
 
             # --- Already-Resolved Guard (prevents duplicate writes on repeated "Yes, correct") ---
             if (
@@ -768,7 +910,17 @@ class ConversationOrchestrator:
             if llm_out.intent == "opt_out":
                 return await self._execute_opt_out(session, conv, now)
 
-            if llm_out.wants_pivot:
+            # Negative-prefix confirmation guard: "no change my ..." must NEVER confirm pending draft,
+            # while polite affirmations like "No problem, go ahead" / "No changes, yes" remain allowed.
+            negation_modification = (
+                conv.pending_action is not None
+                and bool(_NEGATION_PREFIX_RE.match(text))
+                and not bool(_POLITE_NO_CONFIRM_RE.match(text))
+            )
+            effective_confirms = llm_out.confirms_pending and not negation_modification
+            effective_pivot = llm_out.wants_pivot or negation_modification
+
+            if effective_pivot:
                 conv.pending_action = None
                 conv.pending_payload_json = None
 
@@ -784,8 +936,8 @@ class ConversationOrchestrator:
             # --- Commit Path ---
             if (
                 conv.pending_action is not None
-                and llm_out.confirms_pending
-                and not llm_out.wants_pivot
+                and effective_confirms
+                and not effective_pivot
             ):
                 action = conv.pending_action
                 payload = dict(conv.pending_payload_json or {})

@@ -27,11 +27,21 @@ _PINCODE_TRAILING_RE = re.compile(
     r"(?:^|[,;\s।])(?<!\d)(\d{5,7})(?!\d)\s*(?:hai|है|is|only|please|pls)?[\s.।!?,]*$",
     re.IGNORECASE,
 )
+_PINCODE_STANDALONE_AWAITING_RE = re.compile(
+    r"^\s*(?<!\d)(\d{4,10})(?!\d)\s*[.।!?,]*$",
+)
+_EMBEDDED_PINCODE_RE = re.compile(r"(?<!\d)[1-9]\d{5}(?!\d)")
 
-# Multilingual address preambles to strip before isolating line1
+# Multilingual address preambles & conversational fillers to strip before isolating line1
 _PREAMBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p, re.IGNORECASE)
     for p in (
+        r"^no\s*[,;:\-]?\s+only\s+",
+        r"^no\s*[,;:\-]?\s+change\s+(?:my\s+)?(?:delivery\s+)?(?:location|address)\s+to\s+",
+        r"^change\s+(?:my\s+)?(?:delivery\s+)?(?:location|address)\s+to\s+",
+        r"^update\s+(?:my\s+)?(?:delivery\s+)?(?:location|address)\s+to\s+",
+        r"^deliver\s+(?:it\s+)?to\s+",
+        r"^send\s+(?:it\s+)?to\s+",
         r"^the\s+address\s+is\s+wrong[.!,।]*\s*(?:it\s+is\s+)?",
         r"^wrong\s+address[.!,।]*\s*(?:it\s+is\s+)?",
         r"^house\s*(?:no\.?|number)\s+is\s+missing[.!,।]*\s*(?:full\s+address\s*[:\-]?\s*)?",
@@ -40,6 +50,7 @@ _PREAMBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"^mera\s+(?:naya\s+|sahi\s+)?address(?:\s+hai)?\s*[:\-]?\s*",
         r"^my\s+(?:new\s+|correct\s+)?address\s+is\s*[:\-]?\s*",
         r"^(?:full|new|correct|naya|sahi)\s+address\s*[:\-]\s*",
+        r"^(?:no|nahi|nope|only)\s*[,;:\-]?\s+",
         r"^पता\s+गलत\s+है[।.!,\s]*",
         r"^घर\s+का\s+नंबर\s+(?:मिसिंग|गायब)\s+था[।.!,\s]*",
         r"^मेरा\s+(?:नया\s+|सही\s+)?पता(?:\s+है)?\s*[:\-]?\s*",
@@ -88,7 +99,11 @@ _DUP_LANDMARK_PREP_RE = re.compile(
 # Explicit address anchor for messy WhatsApp messages ("bhai addr galat h ... new addr 402 ...")
 # Negative lookahead prevents matching "The address is wrong. It is ..."
 _ADDR_ANCHOR_RE = re.compile(
-    r"\b(?:new\s+addr(?:ess)?|address\s+is\s+(?!(?:wrong|galat|incorrect|missing|incomplete|bad|old|not)\b)|addr\s*:|naya\s+address|pata\s*:)\s*",
+    r"\b(?:new\s+addr(?:ess)?|address\s+is\s+(?!(?:wrong|galat|incorrect|missing|incomplete|bad|old|not)\b)|"
+    r"change\s+(?:my\s+)?(?:delivery\s+)?(?:location|address)\s+to\b|"
+    r"update\s+(?:my\s+)?(?:delivery\s+)?(?:location|address)\s+to\b|"
+    r"deliver\s+(?:it\s+)?to\b|send\s+(?:it\s+)?to\b|"
+    r"addr\s*:|naya\s+address|pata\s*:)\s*",
     re.IGNORECASE,
 )
 _PHONE_CHATTER_RE = re.compile(
@@ -287,7 +302,7 @@ def _is_short_confirmation(text: str) -> bool:
 
 def _strip_preambles(text: str) -> str:
     working = text.strip()
-    for _ in range(3):
+    for _ in range(5):
         prev = working
         for pat in _PREAMBLE_PATTERNS:
             working = pat.sub("", working).strip()
@@ -296,9 +311,15 @@ def _strip_preambles(text: str) -> str:
     return working
 
 
-def _extract_pincode(text: str) -> tuple[str | None, tuple[int, int] | None]:
+def _extract_pincode(
+    text: str, *, awaiting_address: bool = False
+) -> tuple[str | None, tuple[int, int] | None]:
     for pat in (_PINCODE_KEYWORD_RE, _PINCODE_CORRECTION_RE, _PINCODE_TRAILING_RE):
         match = pat.search(text)
+        if match:
+            return match.group(1), match.span(0)
+    if awaiting_address:
+        match = _PINCODE_STANDALONE_AWAITING_RE.match(text)
         if match:
             return match.group(1), match.span(0)
     return None, None
@@ -409,6 +430,9 @@ def _extract_line1(
         flags=re.IGNORECASE,
     )
     working = _strip_preambles(working)
+    # Strip duplicate embedded 6-digit pincodes from address line1
+    working = _EMBEDDED_PINCODE_RE.sub(" ", working)
+    working = re.sub(r"\s{2,}", " ", working)
     working = re.sub(r"(?:\s*,\s*)+", ", ", working)
     working = strip_placeholder_tokens(working) or ""
 
@@ -439,9 +463,9 @@ def parse_and_mask_turn(
 
     had_anchor = bool(_ADDR_ANCHOR_RE.search(masked))
     addr_work = _clean_for_address_parse(masked)
-    pincode, pincode_span = _extract_pincode(addr_work)
+    pincode, pincode_span = _extract_pincode(addr_work, awaiting_address=awaiting_address)
     if pincode is None:
-        pincode, pincode_span = _extract_pincode(masked)
+        pincode, pincode_span = _extract_pincode(masked, awaiting_address=awaiting_address)
         # Do not pass a span from `masked` into `addr_work` slicing
         addr_pin_span = None
     else:
