@@ -8,6 +8,13 @@ ToneBucket = Literal["formal", "warm"]
 
 _FORMAL_KEYWORDS = ("formal", "strict", "enterprise", "professional", "crisp")
 
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
+_HINGLISH_BOILERPLATE_RE = re.compile(
+    r"\b(?:i\s+understand\s+your\s+concern|i\s+understand,\s*i\s+will\s+arrange|i\s+am\s+here\s+to\s+help)\b",
+    re.IGNORECASE,
+)
+
 _DISALLOWED_PREFIX_RE = re.compile(
     r"(?:"
     r"\d"
@@ -77,14 +84,29 @@ def resolve_tone_bucket(tone: str | None) -> ToneBucket:
     return "warm"
 
 
-def sanitize_empathy_prefix(prefix: str | None) -> str:
-    """Return a clean short acknowledgment or '' if unsafe, too long, or claiming action."""
+def sanitize_empathy_prefix(
+    prefix: str | None,
+    language: str | None = None,
+) -> str:
+    """Return a clean short acknowledgment or '' if unsafe, too long, wrong script, or claiming action."""
     if not prefix:
         return ""
     cleaned = re.sub(r"\s+", " ", prefix.strip())
     if not cleaned or len(cleaned) > 110:
         return ""
     if _DISALLOWED_PREFIX_RE.search(cleaned):
+        return ""
+    if language == "hi" and not _DEVANAGARI_RE.search(cleaned):
+        return ""
+    if language == "ta" and not _TAMIL_RE.search(cleaned):
+        return ""
+    if language == "en" and (_DEVANAGARI_RE.search(cleaned) or _TAMIL_RE.search(cleaned)):
+        return ""
+    if language == "hinglish" and (
+        _DEVANAGARI_RE.search(cleaned)
+        or _TAMIL_RE.search(cleaned)
+        or _HINGLISH_BOILERPLATE_RE.search(cleaned)
+    ):
         return ""
     return cleaned
 
@@ -264,11 +286,12 @@ def stitch_framed_reply(
     state_block: str,
     *,
     allow_prefix: bool = True,
+    language: str | None = None,
 ) -> str:
     """Safely combine a guarded 1-sentence LLM empathy prefix with a factual state block."""
     if not allow_prefix:
         return state_block.strip()
-    safe_prefix = sanitize_empathy_prefix(empathy_prefix)
+    safe_prefix = sanitize_empathy_prefix(empathy_prefix, language=language)
     if not safe_prefix:
         return state_block.strip()
     return f"{safe_prefix} {state_block.strip()}".strip()

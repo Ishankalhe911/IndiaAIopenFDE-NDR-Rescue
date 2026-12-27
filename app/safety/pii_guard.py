@@ -24,13 +24,63 @@ _PINCODE_CORRECTION_RE = re.compile(
     re.IGNORECASE,
 )
 _PINCODE_TRAILING_RE = re.compile(
-    r"(?:^|[,;\s।])(?<!\d)(\d{5,7})(?!\d)\s*(?:hai|है|is|only|please|pls)?[\s.।!?,]*$",
+    r"(?:^|[,;\s।])(?<!\d)(\d{5,7})(?!\d)\s*(?:hai|है|is|only|please|pls)?[\s.।!?,\\]*$",
     re.IGNORECASE,
 )
 _PINCODE_STANDALONE_AWAITING_RE = re.compile(
-    r"^\s*(?<!\d)(\d{4,10})(?!\d)\s*[.।!?,]*$",
+    r"^\s*(?<!\d)(\d{4,10})(?!\d)\s*[.।!?,\\]*$",
 )
 _EMBEDDED_PINCODE_RE = re.compile(r"(?<!\d)[1-9]\d{5}(?!\d)")
+
+_NON_ADDRESS_INTENT_RE = re.compile(
+    r"(?:"
+    # Polite confirmations
+    r"\b(?:no\s+problem|no\s+worries|no\s+issue(?:s)?|no\s+change(?:s)?\s+needed|go\s+ahead|proceed)\b"
+    # RTO / cancel / refusal (EN / Hinglish / HI / TA)
+    r"|\b(?:cancel|return|rto|don'?t\s+want|do\s+not\s+want|not\s+ordered|didn'?t\s+order|ordered|nahi\s+chahiye|wapas)\b"
+    r"|रद्द|कैंसल|वापस|नहीं\s*चाहिए|வேண்டாம்|ரத்து|திருப்பி"
+    # Prepaid / UPI / online payment
+    r"|\b(?:prepaid|upi|payment\s+link|online\s+pay|pay\s+online)\b"
+    r"|पेमेंट|ऑनलाइन|ஆன்லைன்"
+    # Date / slot replies
+    r"|\b(?:morning|afternoon|evening|subah|dopahar|shaam|sham|today|tomorrow|kal|parso|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{1,2}(?:st|nd|rd|th)|\d{4}-\d{2}-\d{2})\b"
+    r"|सुबह|दोपहर|शाम|காலை|மதியம்|மாலை"
+    # Discount / refund / cashback demands or abuse
+    r"|\b(?:discount|refund|cashback|free\s+delivery|useless|idiot|stupid|fraud|scam|waste|wasting)\b"
+    r"|%|छूट|रिफंड|தள்ளுபடி"
+    r")",
+    re.IGNORECASE,
+)
+
+# Benign non-address numeric tokens stripped on a probe copy before checking remaining digits.
+_BENIGN_PROBE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b\d{1,2}(?:st|nd|rd|th)\b", re.IGNORECASE),
+    re.compile(
+        r"(?<![a-z0-9])(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*(?:a\.?m\.?|p\.?m\.?|hrs?|baje)(?![a-z0-9])",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b\d+(?:\.\d+)?\s*%"),
+    re.compile(r"(?:₹|rs\.?|inr)\s*\d+(?:,\d+)*(?:\.\d+)?", re.IGNORECASE),
+    re.compile(
+        r"\b\d{1,2}\s+(?:item|items|order|orders|piece|pieces|unit|units|attempt|attempts|day|days|min|mins|hour|hours)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\battempt\s*#?\s*\d+\b", re.IGNORECASE),
+)
+
+_HOUSE_UNIT_PROBE_RE = re.compile(
+    r"(?:\b\d{1,5}[A-Za-z]?/[A-Za-z0-9]+\b|(?<![\d₹])\b\d{1,5}[A-Za-z]?\s*,\s*[A-Za-z])"
+)
+
+_LOCALITY_STOP_WORDS_RE = re.compile(
+    r"(?:"
+    r"\b(?:sorry|busy|please|pls|call|wait|waiting|ordered|want|need|right|"
+    r"thank|thanks|deliver|cancel|return|nahi|kya|mera|aap|hum)\b"
+    r"|வேண்டாம்|ரத்து|நன்றி|कृपया|नहीं|कैंसल"
+    r")",
+    re.IGNORECASE,
+)
 
 # Multilingual address preambles & conversational fillers to strip before isolating line1
 _PREAMBLE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
@@ -102,7 +152,7 @@ _ADDR_ANCHOR_RE = re.compile(
     r"\b(?:new\s+addr(?:ess)?|address\s+is\s+(?!(?:wrong|galat|incorrect|missing|incomplete|bad|old|not)\b)|"
     r"change\s+(?:my\s+)?(?:delivery\s+)?(?:location|address)\s+to\b|"
     r"update\s+(?:my\s+)?(?:delivery\s+)?(?:location|address)\s+to\b|"
-    r"deliver\s+(?:it\s+)?to\b|send\s+(?:it\s+)?to\b|"
+    r"(?:deliver|send)\s+(?:(?:it|tomorrow|today|kal|parso)\s+)?to\b|"
     r"addr\s*:|naya\s+address|pata\s*:)\s*",
     re.IGNORECASE,
 )
@@ -330,7 +380,7 @@ def strip_placeholder_tokens(value: str | None) -> str | None:
     if value is None:
         return None
     cleaned = _PLACEHOLDER_TOKENS_RE.sub(" ", value)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;।:.")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;।:.\\")
     return cleaned or None
 
 
@@ -372,7 +422,7 @@ def _clean_for_address_parse(text: str) -> str:
     anchor_match = _ADDR_ANCHOR_RE.search(working)
     if anchor_match:
         working = working[anchor_match.end() :]
-    return re.sub(r"\s+", " ", working).strip(" ,;।:.")
+    return re.sub(r"\s+", " ", working).strip(" ,;।:.\\")
 
 
 def _extract_landmark(text: str) -> tuple[str | None, tuple[int, int] | None]:
@@ -524,10 +574,34 @@ def parse_and_mask_turn(
         and not extracted_any
         and not _is_short_confirmation(masked)
         and not is_opt_out_message(masked)
-        and ("," in masked or any(ch.isdigit() for ch in masked))
     ):
-        masked = "[UNPARSED_ADDR]"
-        had_unparsed_address = True
+        probe = masked
+        for pat in _BENIGN_PROBE_PATTERNS:
+            probe = pat.sub(" ", probe)
+
+        has_addr_structure = bool(
+            _LINE1_HINT_RE.search(masked)
+            or _LEADING_HOUSE_RE.search(masked)
+            or _ADDR_ANCHOR_RE.search(masked)
+        )
+        hard_addr_signal = bool(
+            had_anchor or has_addr_structure or _HOUSE_UNIT_PROBE_RE.search(probe)
+        )
+        chunks = [c.strip() for c in probe.split(",") if c.strip()]
+        has_locality_commas = (
+            "," in probe
+            and len(chunks) >= 2
+            and all(len(c.split()) <= 4 for c in chunks)
+            and not _LOCALITY_STOP_WORDS_RE.search(probe)
+        )
+        has_remaining_digits = any(ch.isdigit() for ch in probe)
+
+        if hard_addr_signal or (
+            (has_remaining_digits or has_locality_commas)
+            and not _NON_ADDRESS_INTENT_RE.search(masked)
+        ):
+            masked = "[UNPARSED_ADDR]"
+            had_unparsed_address = True
 
     return AddressParseResult(
         masked_text=masked,
@@ -555,10 +629,15 @@ def rehydrate_text(masked_text: str, vault: dict[str, Any]) -> str:
             cleaned_val = strip_placeholder_tokens(value) or ""
             if cleaned_val:
                 out = out.replace(token, cleaned_val)
-    # Final hard safety net: strip any remaining unhydrated [PLACEHOLDER] token
-    # and deduplicate repeated adjacent landmark prepositions ("near near Shivaji Bus Stop").
+    # Final hard safety net: strip any remaining unhydrated [PLACEHOLDER] token,
+    # deduplicate repeated adjacent landmark prepositions ("near near Shivaji Bus Stop"),
+    # and collapse orphaned comma/punctuation runs (e.g. ": , , ." -> ".").
     out = _PLACEHOLDER_TOKENS_RE.sub("", out)
     out = _DUP_LANDMARK_PREP_RE.sub(r"\1", out)
+    out = re.sub(r"(?:,\s*){2,}", ", ", out)
+    out = re.sub(r"([:\-])\s*,\s*", r"\1 ", out)
+    out = re.sub(r",\s*([.?!।])", r"\1", out)
+    out = re.sub(r"([:\-])\s*([.?!।])", r"\2", out)
     out = re.sub(r"[ \t]{2,}", " ", out)
     out = re.sub(r" +([,.;!?])", r"\1", out)
     return out.strip()

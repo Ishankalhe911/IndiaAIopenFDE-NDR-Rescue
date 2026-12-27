@@ -22,6 +22,7 @@ from app.agent.state_framer import (
     stitch_framed_reply,
 )
 from app.agent.validators import (
+    extract_unique_slot,
     get_ist_today,
     get_valid_reattempt_dates,
     normalize_slot,
@@ -51,6 +52,7 @@ from app.safety.pii_guard import (
     contains_raw_pii,
     init_pii_vault,
     is_cross_city_change,
+    mask_known_pii,
     parse_and_mask_turn,
     rehydrate_text,
 )
@@ -64,6 +66,18 @@ logger = logging.getLogger(__name__)
 NowFn = Callable[[], datetime]
 
 _WRITE_ACTIONS = frozenset({"reattempt", "address_update", "prepaid", "rto"})
+
+_META_NOTE_RE = re.compile(
+    r"^(?:(?:customer|user)\s+(?:requested|wants|asked|prefers)|re-?delivery\s+for\b)",
+    re.IGNORECASE,
+)
+
+_ALREADY_PREPAID_MSG: dict[str, str] = {
+    "en": "Your order is already prepaid, so no payment mode switch is needed.{link_sfx}",
+    "hinglish": "Aapka order pehle se prepaid hai, isliye payment mode badalne ki zaroorat nahi hai.{link_sfx}",
+    "hi": "आपका ऑर्डर पहले से प्रीपेड है, इसलिए पेमेंट मोड बदलने की आवश्यकता नहीं है।{link_sfx}",
+    "ta": "உங்கள் ஆர்டர் ஏற்கனவே ப்ரீபெய்டு ஆகும்; எனவே மாற்றம் தேவையில்லை.{link_sfx}",
+}
 
 _RESOLVED_ACK_RE = re.compile(
     r"^\s*(?:yes|yes,?\s*correct|correct|ok|okay|thanks|thank\s+you|haan|haan\s+sahi\s+hai|"
@@ -205,11 +219,39 @@ def _format_invalid_pincode_msg(lang: str, status: str) -> str:
             "ta": "இது சரியான 6 இலக்க பின்கோடு அல்ல. உங்கள் முகவரி சேமிக்கப்பட்டுள்ளது — சரியான 6 இலக்க பின்கோடை மட்டும் அனுப்பவும்.",
         }.get(lang, "Please share a valid 6-digit pincode.")
     return {
-        "en": "Sorry, we don't currently deliver to that pincode. I've kept your address details — please share an alternate serviceable 6-digit pincode.",
-        "hinglish": "Sorry, is pincode par humari service available nahi hai. Maine aapka address save rakha hai — koi aur serviceable 6-digit pincode batayein.",
-        "hi": "क्षमा करें, इस पिनकोड पर अभी डिलीवरी उपलब्ध नहीं है। आपका पता सुरक्षित है — कृपया कोई दूसरा 6 अंकों का पिनकोड बताएं।",
-        "ta": "மன்னிக்கவும், இந்த பின்கோடிற்கு தற்போது டெலிவரி இல்லை. உங்கள் முகவரி சேமிக்கப்பட்டுள்ளது — வேறு 6 இலக்க பின்கோடை அனுப்பவும்.",
-    }.get(lang, "That pincode is not serviceable. Please share another 6-digit pincode.")
+        "en": "Sorry, we don't currently deliver to that pincode. Please share another serviceable 6-digit pincode or an alternate address with its 6-digit pincode.",
+        "hinglish": "Sorry, is pincode par abhi humari delivery available nahi hai. Kripya koi aur serviceable 6-digit pincode ya naya address aur pincode batayein.",
+        "hi": "क्षमा करें, इस पिनकोड पर अभी डिलीवरी उपलब्ध नहीं है। कृपया कोई दूसरा 6 अंकों का सर्विसएबल पिनकोड या वैकल्पिक पता और पिनकोड बताएं।",
+        "ta": "மன்னிக்கவும், இந்த பின்கோடிற்கு தற்போது டெலிவரி இல்லை. வேறு 6 இலக்க பின்கோடு அல்லது மாற்று முகவரியுடன் பின்கோடை அனுப்பவும்.",
+    }.get(lang, "That pincode is not serviceable. Please share another serviceable 6-digit pincode or alternate address.")
+
+
+_UNPARSED_ADDR_CLARIFY_MSG: dict[str, str] = {
+    "en": (
+        "I couldn't read the full address safely. Please share your House/Flat number, "
+        "a nearby landmark, and a 6-digit pincode — or let me know if you prefer to reschedule delivery or cancel/RTO."
+    ),
+    "hinglish": (
+        "Main aapka poora address sahi se read nahi kar paaya. Kripya apna House/Flat number, "
+        "paas ka landmark, aur 6-digit pincode bhejein — ya batayein agar delivery reschedule ya cancel/RTO karni ho."
+    ),
+    "hi": (
+        "मैं आपका पूरा पता सुरक्षित रूप से पढ़ नहीं पाया। कृपया अपना मकान/फ्लैट नंबर, "
+        "पास का लैंडमार्क और 6 अंकों का पिनकोड साझा करें — या बताएं कि क्या आप डिलीवरी रीशेड्यूल या कैंसल/RTO करना चाहते हैं।"
+    ),
+    "ta": (
+        "உங்கள் முழு முகவரியைச் சரியாகப் படிக்க முடியவில்லை. தயவுசெய்து வீடு/பிளாட் எண், "
+        "அருகிலுள்ள அடையாளம் மற்றும் 6 இலக்க பின்கோடை அனுப்பவும் — அல்லது டெலிவரியை மாற்றியமைக்கவோ ரத்து (RTO) செய்யவோ தெரிவிக்கவும்."
+    ),
+}
+
+
+def _detect_script_language(text: str, fallback: str) -> str:
+    if re.search(r"[\u0900-\u097F]", text):
+        return "hi"
+    if re.search(r"[\u0B80-\u0BFF]", text):
+        return "ta"
+    return fallback if fallback in _UNPARSED_ADDR_CLARIFY_MSG else "en"
 
 
 def _policy_blocked_msg(lang: str, ops_contact: str) -> str:
@@ -490,12 +532,139 @@ class ConversationOrchestrator:
                 raise LookupError(f"Shipment not found: {conv.awb}")
             brand_policy: BrandPolicy = get_brand_policy(shipment.brand)
             now = self._now()
+            clean_text = text.rstrip("\\").strip()
 
+            # --- Layer 1 Pre-Gate (0 LLM calls; runs BEFORE mutating vault/slots) ---
+            if conv.human_takeover:
+                await self._save_msg(
+                    session,
+                    conversation_id=conv.id,
+                    sender="customer",
+                    masked_text=mask_known_pii(text, conv.pii_vault_json),
+                    display_text=text,
+                )
+                conv.last_customer_msg_at = now
+                await record_timeline_event(
+                    session,
+                    awb=conv.awb,
+                    conversation_id=conv.id,
+                    event_type="CUSTOMER_MSG_DURING_TAKEOVER",
+                    detail={},
+                )
+                await session.commit()
+                return {"messages": []}
+
+            if conv.status == "opted_out" or shipment.opted_out:
+                await self._save_msg(
+                    session,
+                    conversation_id=conv.id,
+                    sender="customer",
+                    masked_text=mask_known_pii(text, conv.pii_vault_json),
+                    display_text=text,
+                )
+                conv.last_customer_msg_at = now
+                await session.commit()
+                return {"messages": []}
+
+            if conv.status == "closed_abusive":
+                await self._save_msg(
+                    session,
+                    conversation_id=conv.id,
+                    sender="customer",
+                    masked_text=mask_known_pii(text, conv.pii_vault_json),
+                    display_text=text,
+                )
+                conv.last_customer_msg_at = now
+                closed_msg = _CLOSED_ABUSIVE_MSG.get(conv.language, _CLOSED_ABUSIVE_MSG["en"]).format(
+                    ops=brand_policy.ops_contact
+                )
+                await self._save_msg(
+                    session,
+                    conversation_id=conv.id,
+                    sender="ai",
+                    masked_text=closed_msg,
+                    display_text=closed_msg,
+                    intent="close_politely",
+                )
+                conv.last_agent_msg_at = now
+                await session.commit()
+                return {"messages": [{"text": closed_msg}]}
+
+            if is_opt_out_message(clean_text) or is_opt_out_message(text):
+                await self._save_msg(
+                    session,
+                    conversation_id=conv.id,
+                    sender="customer",
+                    masked_text=mask_known_pii(text, conv.pii_vault_json),
+                    display_text=text,
+                )
+                conv.last_customer_msg_at = now
+                return await self._execute_opt_out(session, conv, now)
+
+            # Soft re-engagement: wake up silent no-reply chats if the buyer replies before ops takes over.
+            if (
+                conv.status == "needs_human"
+                and conv.escalation_reason == "no_reply_after_reminder"
+                and not conv.human_takeover
+                and shipment.ndr_status == "open"
+            ):
+                conv.status = "active"
+                conv.needs_human = False
+                conv.escalation_reason = None
+                if conv.outcome_action == "no_reply":
+                    conv.outcome_action = None
+                self._sync_agent_state(
+                    conv,
+                    shipment,
+                    phase="OPEN",
+                    last_turn_event="OPEN_TURN",
+                )
+                await record_timeline_event(
+                    session,
+                    awb=conv.awb,
+                    conversation_id=conv.id,
+                    event_type="CUSTOMER_REENGAGED",
+                    detail={"previous_escalation_reason": "no_reply_after_reminder"},
+                )
+
+            # Escalated-state hard guard: never fall through to unguarded LLM prose once escalated.
+            if (conv.agent_state or {}).get("phase") == "ESCALATED" or (
+                conv.needs_human and conv.status == "needs_human"
+            ):
+                await self._save_msg(
+                    session,
+                    conversation_id=conv.id,
+                    sender="customer",
+                    masked_text=mask_known_pii(text, conv.pii_vault_json),
+                    display_text=text,
+                )
+                conv.last_customer_msg_at = now
+                handoff_msg = _ESCALATED_HANDOFF_MSG.get(
+                    conv.language, _ESCALATED_HANDOFF_MSG["en"]
+                ).format(brand=brand_policy.display_name, ops=brand_policy.ops_contact)
+                await self._save_msg(
+                    session,
+                    conversation_id=conv.id,
+                    sender="ai",
+                    masked_text=handoff_msg,
+                    display_text=handoff_msg,
+                    intent="clarify",
+                )
+                conv.last_agent_msg_at = now
+                await session.commit()
+                return {"messages": [{"text": handoff_msg}]}
+
+            address_already_committed = "address_update" in conv.committed_actions_json
             awaiting_address = (
-                shipment.reason_code == "ADDRESS_ISSUE"
-                or conv.pending_action == "address_update"
-                or bool(conv.collected_slots_json.get("pincode_status"))
-                or bool(conv.pii_vault_json.get("new_line1"))
+                conv.pending_action == "address_update"
+                or (
+                    not address_already_committed
+                    and (
+                        shipment.reason_code == "ADDRESS_ISSUE"
+                        or bool(conv.collected_slots_json.get("pincode_status"))
+                        or bool(conv.pii_vault_json.get("new_line1"))
+                    )
+                )
             )
             parse_result = parse_and_mask_turn(
                 text,
@@ -513,60 +682,6 @@ class ConversationOrchestrator:
                 display_text=text,
             )
             conv.last_customer_msg_at = now
-
-            # --- Pre-Gate (0 LLM calls) ---
-            if conv.human_takeover:
-                await record_timeline_event(
-                    session,
-                    awb=conv.awb,
-                    conversation_id=conv.id,
-                    event_type="CUSTOMER_MSG_DURING_TAKEOVER",
-                    detail={},
-                )
-                await session.commit()
-                return {"messages": []}
-
-            if conv.status == "opted_out" or shipment.opted_out:
-                await session.commit()
-                return {"messages": []}
-
-            if conv.status == "closed_abusive":
-                closed_msg = _CLOSED_ABUSIVE_MSG.get(conv.language, _CLOSED_ABUSIVE_MSG["en"]).format(
-                    ops=brand_policy.ops_contact
-                )
-                await self._save_msg(
-                    session,
-                    conversation_id=conv.id,
-                    sender="ai",
-                    masked_text=closed_msg,
-                    display_text=closed_msg,
-                    intent="close_politely",
-                )
-                conv.last_agent_msg_at = now
-                await session.commit()
-                return {"messages": [{"text": closed_msg}]}
-
-            if is_opt_out_message(text):
-                return await self._execute_opt_out(session, conv, now)
-
-            # Escalated-state hard guard: never fall through to unguarded LLM prose once escalated.
-            if (conv.agent_state or {}).get("phase") == "ESCALATED" or (
-                conv.needs_human and conv.status == "needs_human"
-            ):
-                handoff_msg = _ESCALATED_HANDOFF_MSG.get(
-                    conv.language, _ESCALATED_HANDOFF_MSG["en"]
-                ).format(brand=brand_policy.display_name, ops=brand_policy.ops_contact)
-                await self._save_msg(
-                    session,
-                    conversation_id=conv.id,
-                    sender="ai",
-                    masked_text=handoff_msg,
-                    display_text=handoff_msg,
-                    intent="clarify",
-                )
-                conv.last_agent_msg_at = now
-                await session.commit()
-                return {"messages": [{"text": handoff_msg}]}
 
             # --- Local Pincode Check (whenever a pincode candidate was extracted) ---
             bare_pin_reply = bool(
@@ -596,6 +711,13 @@ class ConversationOrchestrator:
                         conv.status = "needs_human"
                         conv.needs_human = True
                         conv.escalation_reason = "pincode_retry_exceeded"
+                        await record_timeline_event(
+                            session,
+                            awb=conv.awb,
+                            conversation_id=conv.id,
+                            event_type="ESCALATED",
+                            detail={"reason": "pincode_retry_exceeded"},
+                        )
                         self._sync_agent_state(
                             conv,
                             shipment,
@@ -786,6 +908,13 @@ class ConversationOrchestrator:
                             conv.status = "needs_human"
                             conv.needs_human = True
                             conv.escalation_reason = "pincode_retry_exceeded"
+                            await record_timeline_event(
+                                session,
+                                awb=conv.awb,
+                                conversation_id=conv.id,
+                                event_type="ESCALATED",
+                                detail={"reason": "pincode_retry_exceeded"},
+                            )
                             self._sync_agent_state(
                                 conv,
                                 shipment,
@@ -836,11 +965,30 @@ class ConversationOrchestrator:
                             await session.commit()
                             return {"messages": [{"text": unserv_msg}]}
 
+            # --- Deterministic Unparsed Address Guard (0 LLM calls; preserves existing vault) ---
+            if parse_result.had_unparsed_address and not parse_result.extracted_any:
+                clarify_lang = _detect_script_language(text, conv.language)
+                conv.language = clarify_lang
+                clarify_msg = _UNPARSED_ADDR_CLARIFY_MSG.get(
+                    clarify_lang, _UNPARSED_ADDR_CLARIFY_MSG["en"]
+                )
+                await self._save_msg(
+                    session,
+                    conversation_id=conv.id,
+                    sender="ai",
+                    masked_text=clarify_msg,
+                    display_text=clarify_msg,
+                    intent="clarify",
+                )
+                conv.last_agent_msg_at = now
+                await session.commit()
+                return {"messages": [{"text": clarify_msg}]}
+
             # --- Already-Resolved Guard (prevents duplicate writes on repeated "Yes, correct") ---
             if (
                 conv.status == "resolved"
                 and not parse_result.extracted_any
-                and _RESOLVED_ACK_RE.match(text)
+                and _RESOLVED_ACK_RE.match(clean_text)
             ):
                 ack_resolved = _ALREADY_RESOLVED_MSG.get(conv.language, _ALREADY_RESOLVED_MSG["en"]).format(
                     outcome=conv.outcome_action or "completed"
@@ -914,8 +1062,8 @@ class ConversationOrchestrator:
             # while polite affirmations like "No problem, go ahead" / "No changes, yes" remain allowed.
             negation_modification = (
                 conv.pending_action is not None
-                and bool(_NEGATION_PREFIX_RE.match(text))
-                and not bool(_POLITE_NO_CONFIRM_RE.match(text))
+                and bool(_NEGATION_PREFIX_RE.match(clean_text))
+                and not bool(_POLITE_NO_CONFIRM_RE.match(clean_text))
             )
             effective_confirms = llm_out.confirms_pending and not negation_modification
             effective_pivot = llm_out.wants_pivot or negation_modification
@@ -944,8 +1092,16 @@ class ConversationOrchestrator:
                 if not brand_policy.is_action_allowed(action):
                     conv.pending_action = None
                     conv.pending_payload_json = None
+                    conv.status = "needs_human"
                     conv.needs_human = True
                     conv.escalation_reason = "policy_disallowed_action"
+                    await record_timeline_event(
+                        session,
+                        awb=conv.awb,
+                        conversation_id=conv.id,
+                        event_type="ESCALATED",
+                        detail={"reason": "policy_disallowed_action"},
+                    )
                     reply_masked = _policy_blocked_msg(conv.language, brand_policy.ops_contact)
                     self._sync_agent_state(
                         conv,
@@ -1043,6 +1199,13 @@ class ConversationOrchestrator:
                         conv.status = "needs_human"
                         conv.needs_human = True
                         conv.escalation_reason = "tms_write_failed"
+                        await record_timeline_event(
+                            session,
+                            awb=conv.awb,
+                            conversation_id=conv.id,
+                            event_type="ESCALATED",
+                            detail={"reason": "tms_write_failed"},
+                        )
                         framed_event = "TMS_ERROR_ESCALATED"
                         allow_prefix = False
                         self._sync_agent_state(
@@ -1054,12 +1217,17 @@ class ConversationOrchestrator:
 
             # --- Proposal Path ---
             # Allow chaining a new uncommitted write action (e.g. address_update/prepaid -> reattempt)
-            # when the conversation previously resolved an action that kept the TMS NDR open.
+            # or handling abuse/off-topic/no-promise/clarify when a prior action kept the TMS NDR open.
+            was_resolved_open_ndr = conv.status == "resolved" and shipment.ndr_status == "open"
             can_chain_new_action = (
-                conv.status == "resolved"
-                and shipment.ndr_status == "open"
-                and llm_out.intent in _WRITE_ACTIONS
-                and llm_out.intent not in conv.committed_actions_json
+                was_resolved_open_ndr
+                and (
+                    (
+                        llm_out.intent in _WRITE_ACTIONS
+                        and llm_out.intent not in conv.committed_actions_json
+                    )
+                    or llm_out.intent in ("close_politely", "no_promise", "redirect", "clarify")
+                )
             )
             if not committed_this_turn and (
                 conv.status not in ("needs_human", "resolved", "closed_abusive", "opted_out")
@@ -1069,8 +1237,16 @@ class ConversationOrchestrator:
                 if intent in _WRITE_ACTIONS and not brand_policy.is_action_allowed(intent):
                     conv.pending_action = None
                     conv.pending_payload_json = None
+                    conv.status = "needs_human"
                     conv.needs_human = True
                     conv.escalation_reason = "policy_disallowed_action"
+                    await record_timeline_event(
+                        session,
+                        awb=conv.awb,
+                        conversation_id=conv.id,
+                        event_type="ESCALATED",
+                        detail={"reason": "policy_disallowed_action"},
+                    )
                     reply_masked = _policy_blocked_msg(conv.language, brand_policy.ops_contact)
                     self._sync_agent_state(
                         conv,
@@ -1085,7 +1261,8 @@ class ConversationOrchestrator:
                         now_ist=now,
                         max_days=brand_policy.max_reattempt_days,
                     )
-                    slot = normalize_slot(llm_out.slot)
+                    text_slot = extract_unique_slot(clean_text)
+                    slot = text_slot if text_slot is not None else normalize_slot(llm_out.slot)
                     if date_res.error_code in ("SUNDAY", "TOO_FAR", "IN_PAST", "INVALID_FORMAT"):
                         conv.retry_counters_json["date"] = int(conv.retry_counters_json.get("date", 0)) + 1
                         conv.pending_action = None
@@ -1094,6 +1271,13 @@ class ConversationOrchestrator:
                             conv.status = "needs_human"
                             conv.needs_human = True
                             conv.escalation_reason = "date_retry_exceeded"
+                            await record_timeline_event(
+                                session,
+                                awb=conv.awb,
+                                conversation_id=conv.id,
+                                event_type="ESCALATED",
+                                detail={"reason": "date_retry_exceeded"},
+                            )
                             framed_event = "RETRY_CAP_ESCALATED"
                             allow_prefix = False
                             self._sync_agent_state(
@@ -1116,11 +1300,13 @@ class ConversationOrchestrator:
                                 last_turn_event="OPEN_TURN",
                             )
                     elif date_res.valid and date_res.date_iso and slot is not None:
+                        raw_note = (llm_out.note or "").strip()
+                        clean_note = "" if _META_NOTE_RE.match(raw_note) else raw_note
                         conv.pending_action = "reattempt"
                         conv.pending_payload_json = {
                             "date": date_res.date_iso,
                             "slot": slot,
-                            "note": (llm_out.note or "").strip(),
+                            "note": clean_note,
                         }
                         conv.collected_slots_json["date"] = date_res.date_iso
                         conv.collected_slots_json["slot"] = slot
@@ -1153,6 +1339,13 @@ class ConversationOrchestrator:
                             conv.status = "needs_human"
                             conv.needs_human = True
                             conv.escalation_reason = "pincode_retry_exceeded"
+                            await record_timeline_event(
+                                session,
+                                awb=conv.awb,
+                                conversation_id=conv.id,
+                                event_type="ESCALATED",
+                                detail={"reason": "pincode_retry_exceeded"},
+                            )
                             framed_event = "RETRY_CAP_ESCALATED"
                             allow_prefix = False
                             self._sync_agent_state(
@@ -1195,17 +1388,37 @@ class ConversationOrchestrator:
                             last_turn_event="OPEN_TURN",
                         )
                 elif intent == "prepaid":
-                    conv.pending_action = "prepaid"
-                    conv.pending_payload_json = {}
-                    conv.status = "awaiting_confirm"
-                    framed_event = "STAGED_PREPAID"
-                    framed_payload = {}
-                    self._sync_agent_state(
-                        conv,
-                        shipment,
-                        phase="AWAITING_CONFIRMATION",
-                        last_turn_event="STAGED_PREPAID",
-                    )
+                    if (shipment.payment_mode or "").upper() != "COD":
+                        conv.pending_action = None
+                        conv.pending_payload_json = None
+                        if not was_resolved_open_ndr:
+                            conv.status = "active"
+                        link_sfx = (
+                            f" Payment link: {shipment.payment_link}"
+                            if shipment.payment_link
+                            else ""
+                        )
+                        reply_masked = _ALREADY_PREPAID_MSG.get(
+                            conv.language, _ALREADY_PREPAID_MSG["en"]
+                        ).format(link_sfx=link_sfx)
+                        self._sync_agent_state(
+                            conv,
+                            shipment,
+                            phase="OPEN",
+                            last_turn_event="OPEN_TURN",
+                        )
+                    else:
+                        conv.pending_action = "prepaid"
+                        conv.pending_payload_json = {}
+                        conv.status = "awaiting_confirm"
+                        framed_event = "STAGED_PREPAID"
+                        framed_payload = {}
+                        self._sync_agent_state(
+                            conv,
+                            shipment,
+                            phase="AWAITING_CONFIRMATION",
+                            last_turn_event="STAGED_PREPAID",
+                        )
                 elif intent == "rto":
                     conv.pending_action = "rto"
                     conv.pending_payload_json = {"reason": llm_out.rto_reason or "customer_refused"}
@@ -1235,11 +1448,14 @@ class ConversationOrchestrator:
                         last_turn_event="OPEN_TURN",
                     )
                 elif intent in ("no_promise", "redirect", "clarify"):
-                    conv.status = "active"
+                    conv.pending_action = None
+                    conv.pending_payload_json = None
+                    if not was_resolved_open_ndr:
+                        conv.status = "active"
                     self._sync_agent_state(
                         conv,
                         shipment,
-                        phase="OPEN",
+                        phase="RESOLVED" if was_resolved_open_ndr else "OPEN",
                         last_turn_event="OPEN_TURN",
                     )
 
@@ -1264,6 +1480,7 @@ class ConversationOrchestrator:
                     empathy_prefix,
                     state_block,
                     allow_prefix=allow_prefix,
+                    language=conv.language,
                 )
 
             # --- Output Safety Guard + OPEN_TURN Claim Guard + Edge Re-Hydration ---

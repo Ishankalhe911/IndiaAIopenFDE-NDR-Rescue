@@ -17,6 +17,7 @@ __all__ = [
     "IST_TZ",
     "DateValidationResult",
     "SlotName",
+    "extract_unique_slot",
     "get_ist_today",
     "get_valid_reattempt_dates",
     "normalize_slot",
@@ -154,6 +155,42 @@ def normalize_slot(raw: str | None) -> SlotName | None:
         elif token in cleaned:
             return canonical
     return None
+
+
+_SKIP_UNIQUE_SLOT_TOKENS: frozenset[str] = frozenset({"am", "a.m.", "pm", "p.m."})
+_CLOCK_TIME_SLOT_RE = re.compile(
+    r"(?<![a-z0-9])(1[0-2]|0?[1-9])(?::[0-5]\d)?\s*(a\.?m\.?|p\.?m\.?)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
+
+def extract_unique_slot(text: str | None) -> SlotName | None:
+    """Return the canonical slot if text mentions exactly one distinct slot, else None."""
+    if not text or not text.strip():
+        return None
+    cleaned = text.strip().casefold()
+    found: set[SlotName] = set()
+    for token, canonical in _SLOT_MAP.items():
+        if token in _SKIP_UNIQUE_SLOT_TOKENS:
+            continue
+        if token.isascii():
+            if re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", cleaned):
+                found.add(canonical)
+        elif token in cleaned:
+            found.add(canonical)
+
+    for match in _CLOCK_TIME_SLOT_RE.finditer(cleaned):
+        hour = int(match.group(1))
+        meridiem = match.group(2).casefold()
+        if meridiem.startswith("a"):
+            found.add("morning")
+        elif meridiem.startswith("p"):
+            if hour in (12, 1, 2, 3, 4):
+                found.add("afternoon")
+            elif hour in (5, 6, 7, 8, 9, 10, 11):
+                found.add("evening")
+
+    return next(iter(found)) if len(found) == 1 else None
 
 
 def validate_pincode_format(raw: str | None) -> tuple[bool, str | None, str | None]:

@@ -57,8 +57,9 @@ async def sweep_no_reply_conversations(
             last_cust = ensure_utc(conv.last_customer_msg_at)
             if last_agent is None:
                 continue
-            # Skip if customer has replied after the last agent message
-            if last_cust is not None and last_cust >= last_agent:
+            # Skip once the customer has replied (also prevents re-escalating re-engaged chats
+            # that still carry an earlier reminder_sent_at).
+            if last_cust is not None:
                 continue
 
             if conv.reminder_sent_at is None:
