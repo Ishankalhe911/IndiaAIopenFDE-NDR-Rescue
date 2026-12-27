@@ -19,7 +19,7 @@ An automated, multilingual (English, Hinglish, Hindi Devanagari, Tamil) Non-Deli
 
 **No login required** — every UI route and API works directly in an incognito window. *(Render Free tier has a ~30–50s cold start after 15 min idle; all state persists permanently in Neon Serverless PostgreSQL past Jan 31.)*
 
-1. **Ops Console (`/ops`):** Open the live queue, filter by `Needs Human` / Brand / Reason, click any chat to inspect the M4 PII-free audit timeline, toggle **Take Over / Release to AI**, send manual Ops replies, or trigger **Demo Fast Sweep (0s)**.
+1. **Ops Console (`/ops`):** Open the live queue, filter by `Needs Human` / `No Reply` / Brand / Reason, click any chat to inspect the M4 PII-free audit timeline, toggle **Take Over / Release to AI**, send manual Ops replies, click **Poll Next 5 NDRs**, or trigger **Demo Fast Sweep (0s)**.
 2. **Customer Chat Simulator (`/chat`):** Launch a fresh live sandbox NDR (pick reason code, language `en`/`hinglish`/`hi`/`ta`, and customer name) and chat end-to-end inside `/chat/:id` — Ops replies appear live via 3s polling.
 3. **Eval Hooks (`/api/eval/*`):** `ENABLE_EVAL_HOOKS=true` is enabled in production (`POST /api/eval/conversations` and `POST /api/eval/conversations/{id}/messages`) alongside `GET /health` and `HEAD /health` (`200 {"status": "ok"}`).
 
@@ -165,7 +165,9 @@ Identical 30-conversation stratified slice across all 9 actions and all 4 langua
 | `APP_ENV` | `development` / `production` | Runtime environment |
 | `APP_BASE_URL` | `http://localhost:8000` | Public base URL (used for webhook registration; `sync: false` on Render) |
 | `ENABLE_EVAL_HOOKS` | `true` | Enables `/api/eval/conversations` hooks (HTTP 404 when `false`) |
-| `ENABLE_BACKGROUND_WORKERS` | `true` | Runs TMS poller + reminder/voice escalation sweeper |
+| `ENABLE_BACKGROUND_WORKERS` | `true` | Runs the background reminder/voice escalation sweeper loop (and TMS poller only when `ENABLE_AUTO_POLL=true`) |
+| `ENABLE_AUTO_POLL` | `false` | Gates background TMS poller loop; webhooks + reminder/voice sweeper remain active |
+| `POLL_START_BATCH_SIZE` | `5` | Max new conversations auto-started per on-demand `Poll Next 5 NDRs` batch |
 | `DATABASE_URL` | `sqlite+aiosqlite:///./dellivery_ndr.db` | Neon Serverless PostgreSQL (`pool_pre_ping=True`) in production; auto-converts `postgres://` / `postgresql://` to `postgresql+asyncpg://` and strips `sslmode` / `channel_binding` |
 | `TMS_BASE_URL` | `https://em6eedf3kv.ap-south-1.awsapprunner.com` | Dellivery TMS API base URL (also supports `https://d2fx6o52qv8n2b.cloudfront.net`) |
 | `TMS_DEFAULT_API_KEY` | *(secret)* | Default tenant API key for webhooks/poller (`sync: false` on Render) |
