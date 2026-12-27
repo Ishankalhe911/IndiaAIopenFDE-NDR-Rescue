@@ -29,6 +29,7 @@ const STATUS_TABS = [
   { key: 'needs_human', label: 'Needs Human' },
   { key: 'active', label: 'Active' },
   { key: 'resolved', label: 'Resolved' },
+  { key: 'no_reply', label: 'No Reply' },
   { key: 'opted_out', label: 'Opted Out' },
 ];
 
@@ -233,7 +234,7 @@ export default function OpsConsole() {
   async function handlePollNow() {
     setBusy(true);
     try {
-      const res = await api.pollNow();
+      const res = await api.pollNow(5);
       await loadList();
       flash('ok', `Polled ${res.fetched} NDRs · ${res.newly_ingested} new · ${res.conversations_started} chats started`);
     } catch (err) {
@@ -308,7 +309,7 @@ export default function OpsConsole() {
             disabled={busy}
             className="inline-flex items-center gap-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 px-3 py-1.5 text-xs font-medium disabled:opacity-60"
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Poll TMS Now
+            <RefreshCw className="h-3.5 w-3.5" /> Poll Next 5 NDRs
           </button>
           <button
             onClick={() => handleSweep(false)}
@@ -351,15 +352,25 @@ export default function OpsConsole() {
 
       {/* KPI Strip */}
       <section className="grid grid-cols-2 md:grid-cols-6 gap-3 px-5 py-3 bg-white border-b border-slate-200 shrink-0">
-        <KpiCard icon={<Activity className="h-4 w-4 text-slate-500" />} label="Total Chats" value={String(metrics?.total_conversations ?? 0)} />
+        <KpiCard
+          icon={<Activity className="h-4 w-4 text-slate-500" />}
+          label="Contacted"
+          value={String(metrics?.total_conversations ?? 0)}
+        />
+        <KpiCard
+          icon={<ShieldAlert className="h-4 w-4 text-slate-500" />}
+          label="Resolved"
+          value={String(metrics?.resolved_count ?? 0)}
+          subLabel={`RTO: ${metrics?.rto_count ?? 0}`}
+        />
         <KpiCard
           icon={<CheckCircle2 className="h-4 w-4 text-emerald-600" />}
           label="Rescued %"
           value={`${metrics?.rescued_rate_pct.toFixed(1) ?? '0.0'}%`}
+          subLabel={`${metrics?.rescued_count ?? 0} rescued`}
           badge="target >70%"
           badgeCls="bg-emerald-100 text-emerald-700"
         />
-        <KpiCard icon={<ShieldAlert className="h-4 w-4 text-slate-500" />} label="RTO Count" value={String(metrics?.rto_count ?? 0)} />
         <KpiCard
           icon={<AlertTriangle className="h-4 w-4 text-rose-600" />}
           label="Needs Human"
@@ -790,12 +801,14 @@ function KpiCard({
   icon,
   label,
   value,
+  subLabel,
   badge,
   badgeCls,
 }: {
   icon: React.ReactNode;
   label: string;
   value: string;
+  subLabel?: string;
   badge?: string;
   badgeCls?: string;
 }) {
@@ -805,7 +818,10 @@ function KpiCard({
         <span className="inline-flex items-center gap-1">{icon}{label}</span>
         {badge && <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${badgeCls}`}>{badge}</span>}
       </div>
-      <div className="text-base font-bold text-slate-900 mt-0.5 truncate">{value}</div>
+      <div className="flex items-baseline justify-between gap-2 mt-0.5">
+        <div className="text-base font-bold text-slate-900 truncate">{value}</div>
+        {subLabel && <div className="text-[10px] text-slate-500 whitespace-nowrap">{subLabel}</div>}
+      </div>
     </div>
   );
 }

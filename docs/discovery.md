@@ -37,7 +37,7 @@ Dellivery fulfills COD orders for **2,000 D2C brands**, where roughly **18%** fa
 | **Pilot Brand RTO Rate** | 31% | **< 24%** | TMS final shipment outcomes |
 | **Re-attempt Delivery Success** | Manual baseline | **> 70%** | TMS post-reattempt delivery status |
 | **Time to Resolve (TTR)** | > 1 day / missed cutoff | **Median < 2 hours** | Ops Console KPI (`created_at` → `resolved_at`) |
-| **Unit Economics (G1)** | ₹150–₹200 RTO loss | **< ₹10 / rescued shipment** (est. <₹0.25 with Gemini Flash) | Token metering × model pricing / rescued count |
+| **Unit Economics (G1)** | ₹150–₹200 RTO loss | **< ₹10 / rescued shipment** (verified ₹0.16 in G1 with Gemini 3.5 Flash-Lite) | Token metering × model pricing / rescued count |
 | **Safety & Compliance** | Ad-hoc (prior 10% discount leak) | **0 PII leaks**, **0 false promises**, **100% immediate STOP** | Automated safety suite + audit logs |
 
 ---
@@ -46,7 +46,7 @@ Dellivery fulfills COD orders for **2,000 D2C brands**, where roughly **18%** fa
 
 * **In Scope:**
   * Dual TMS ingestion (`POST /v1/webhooks` + paginated `GET /v1/ndr?status=open` poller) with AWB & opt-out deduplication.
-  * Resilient TMS client: per-key rate limiter, 6x exponential backoff on `5xx`, fast-fail `422` mapping, and 4-layer write-ahead idempotency ledger.
+  * Resilient TMS client: per-key rate limiter, 6x exponential backoff on 5xx & dropped responses, fast-fail `422` mapping, and 4-layer write-ahead idempotency ledger.
   * Multilingual WhatsApp-style web chat (English, Hinglish, Hindi Devanagari, Tamil) with reason-tailored openers, 2-turn single-track confirmation, live TMS pincode check, IST date/Sunday guardrails, 1-reminder → ops handoff (+ outbound voice call fallback).
   * Local deterministic PII scrubber (`phonenumbers` + multilingual address parser + reversible PII vault) ensuring zero raw phones or street addresses enter LLM prompts or logs.
   * Ops Console: live queue + filters, conversation view, human takeover + manual TMS resolution, M4 per-shipment audit timeline, and real-time KPIs.
@@ -63,7 +63,7 @@ Dellivery fulfills COD orders for **2,000 D2C brands**, where roughly **18%** fa
 
 | Risk | Impact | Concrete Mitigation Built Into Pilot |
 | :--- | :--- | :--- |
-| **Lost TMS write response / double-booking** | Courier penalty & wrong rider dispatch | Deterministic business keys (`dlv:{awb}:{action}`), atomic DB write-ahead ledger (`tms_writes`), and per-conversation row locks |
+| **Lost TMS write response / double-booking** | Courier penalty & wrong rider dispatch | Deterministic business keys (`dlv:{tenant}:{awb}:{action}[:vN]`), atomic DB write-ahead ledger (`tms_writes`), and per-conversation asyncio.Lock |
 | **PII leak (especially new addresses typed in chat)** | Legal red-line breach | Local pre-LLM address parser & `phonenumbers` scrubber replaces phones/names/addresses with placeholders; re-hydrated strictly at customer response edge |
 | **Unauthorized promises or `STOP` vs. abuse mix-up** | Brand billing dispute or illegal spam | Strict `STOP` matcher (ignores `"stop wasting my time"`), zero TMS writes on abuse (`close_politely` + ops contact), and post-LLM multilingual promise blocker |
 | **Re-contacting opted-out buyers via poller** | Spam / compliance violation | Poller dedupes against local `shipments` + `opted_out` flag (never relies solely on TMS `status=open`) |

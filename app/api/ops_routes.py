@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import and_, case, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.orchestrator import ConversationOrchestrator
@@ -116,15 +116,28 @@ async def list_ops_conversations(
     limit: Annotated[int, Query(ge=1, le=500)] = 150,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[dict[str, Any]]:
-    """Return paginated PII-masked ops queue ordered by needs_human DESC, updated_at DESC."""
+    """Return paginated PII-masked ops queue: real needs_human first, normal next, no_reply last."""
+    queue_rank = case(
+        (
+            and_(
+                Conversation.needs_human.is_(True),
+                or_(Conversation.outcome_action.is_(None), Conversation.outcome_action != "no_reply"),
+            ),
+            0,
+        ),
+        (Conversation.outcome_action == "no_reply", 2),
+        else_=1,
+    )
     stmt = (
         select(Conversation, Shipment)
         .join(Shipment, Conversation.awb == Shipment.awb)
-        .order_by(desc(Conversation.needs_human), desc(Conversation.updated_at))
+        .order_by(queue_rank.asc(), desc(Conversation.updated_at))
     )
     if status:
         if status == "active":
             stmt = stmt.where(Conversation.status.in_(["active", "awaiting_confirm"]))
+        elif status == "no_reply":
+            stmt = stmt.where(Conversation.outcome_action == "no_reply")
         else:
             stmt = stmt.where(Conversation.status == status)
     if brand:
@@ -488,8 +501,11 @@ async def trigger_reminder_sweep(
 
 
 @router.post("/poll-now")
-async def trigger_poll_now(request: Request) -> dict[str, int]:
-    """Run one TMS open-NDR polling cycle and auto-start conversations for newly ingested AWBs."""
+async def trigger_poll_now(
+    request: Request,
+    max_start: Annotated[int, Query(ge=1, le=50)] = 5,
+) -> dict[str, int]:
+    """Run one TMS open-NDR polling cycle and start up to max_start conversations per click."""
     settings: Settings = request.app.state.settings
     api_key = settings.tms_default_api_key.strip()
     if not api_key:
@@ -502,7 +518,7 @@ async def trigger_poll_now(request: Request) -> dict[str, int]:
     started_count = 0
 
     async with session_factory() as session:
-        # Start conversations for any open non-opted-out shipments that lack a conversation
+        # Start conversations for up to max_start open non-opted-out shipments lacking a chat
         subq = select(Conversation.awb)
         new_ships = list(
             (
@@ -517,7 +533,7 @@ async def trigger_poll_now(request: Request) -> dict[str, int]:
             .scalars()
             .all()
         )
-        for ship in new_ships:
+        for ship in new_ships[:max_start]:
             try:
                 await orchestrator.start_conversation(session, awb=ship.awb, tms_api_key=api_key)
                 started_count += 1

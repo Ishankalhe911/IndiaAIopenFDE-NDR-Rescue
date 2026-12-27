@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     tms_max_retries: int = 6
 
     enable_background_workers: bool = True
+    enable_auto_poll: bool = False
+    poll_start_batch_size: int = 5
     poll_interval_seconds: int = 60
     reminder_delay_seconds: int = 1800
     escalation_delay_seconds: int = 3600

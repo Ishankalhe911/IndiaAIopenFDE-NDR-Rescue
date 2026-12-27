@@ -216,9 +216,9 @@ export const api = {
       },
     ),
 
-  pollNow: () =>
+  pollNow: (maxStart = 5) =>
     req<{ fetched: number; newly_ingested: number; conversations_started: number }>(
-      '/api/ops/poll-now',
+      `/api/ops/poll-now?max_start=${encodeURIComponent(String(maxStart))}`,
       { method: 'POST' },
     ),
 };

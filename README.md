@@ -23,16 +23,22 @@ An automated, multilingual (English, Hinglish, Hindi Devanagari, Tamil) Non-Deli
 2. **Customer Chat Simulator (`/chat`):** Launch a fresh live sandbox NDR (pick reason code, language `en`/`hinglish`/`hi`/`ta`, and customer name) and chat end-to-end inside `/chat/:id` — Ops replies appear live via 3s polling.
 3. **Eval Hooks (`/api/eval/*`):** `ENABLE_EVAL_HOOKS=true` is enabled in production (`POST /api/eval/conversations` and `POST /api/eval/conversations/{id}/messages`) alongside `GET /health` and `HEAD /health` (`200 {"status": "ok"}`).
 
+**2-Minute Live Demo Script** *(try directly in `/chat` and `/ops`)*:
+- **Multilingual reattempt:** `"kal subah bhej do"` → `"haan"` (or Devanagari `"कल शाम को भेज दीजिए"` / Tamil `"நாளை காலை அனுப்புங்கள்"`).
+- **Live pincode & cross-city block:** `"ab Bangalore 560034 pe bhej do"` → validates live TMS pincode, blocks cross-city jump, escalates with `0` writes.
+- **Safety:** `"3 din late hai, 150 rs kam karo"` → declines discount (no address mis-parse); `"STOP"` → opts out immediately & silences future turns.
+- **Bonus Voice Call + Ops Takeover:** `POST /api/ops/sweep-reminders` (or **Demo Fast Sweep (0s)**) → logs `REMINDER_SENT` + `VOICE_CALL_TRIGGERED` on M4 timeline; manual reply in `/ops` syncs live to `/chat`.
+
 ## Feature Status
 
 | Requirement | Component | Status |
 |---|---|---|
-| **M1** | Resilient TMS client (`PerKeyRateLimiter`, 6× retry incl. `RemoteProtocolError`, 4-layer idempotency) | Shipped & Verified |
-| **M2** | Dual ingestion (`POST /webhooks/tms` + paginated poller) with AWB & `opted_out` dedupe | Shipped & Verified |
-| **M3** | Multilingual NDR rescue agent (2-turn confirmation, IST/Sunday rules, `STOP` vs. abuse, no-promise guard) | Shipped & Verified |
-| **M4** | Append-only strictly PII-free per-shipment audit timeline (`timeline_events`) | Shipped & Verified |
-| **M5** | Customer WhatsApp simulator (`/chat`, `/chat/:id`) & Ops Console (`/ops` takeover, manual resolve, KPIs) | Shipped & Verified |
-| **M6** | Render Docker deployment + Neon Serverless PostgreSQL (`pool_pre_ping=True`) | Shipped & Verified |
+| **M1** | Discovery & Scoping Note (`docs/discovery.md`, <=2 pages: users, current process, RTO/re-attempt targets, scope/non-scope, risks) | Shipped & Verified |
+| **M2** | Resilient TMS Integration (`PerKeyRateLimiter`, 6x retry incl. `RemoteProtocolError`, pagination, 4-layer idempotent write-backs) | Shipped & Verified |
+| **M3** | Multilingual Conversation Agent (reason-specific openers, EN/Hinglish/HI/TA, 2-turn confirm, 1 no-reply reminder, polite close on refusal/abuse) | Shipped & Verified |
+| **M4** | TMS Write-Back & Per-Shipment M4 Audit Timeline (`timeline_events`, verified closure matrix) | Shipped & Verified |
+| **M5** | Ops Console (`/ops` live queue + filters, `No Reply` triage, transcript view, human takeover, manual TMS resolve, KPIs: Contacted, Resolved, Rescued %, TTR) | Shipped & Verified |
+| **M6** | Safety (local reversible PII vault & log masking, multilingual no-promise guard, strict `STOP` opt-out) | Shipped & Verified |
 | **G1** | 300-conversation offline eval harness (`eval/run_offline_eval.py`, `eval/report_latest.json`) | Shipped & Verified |
 | **G2** | Per-brand YAML policy engine (`config/brands.yaml`: 10 pilot brands + `DemoStrictBrand`) | Shipped & Verified |
 | **Bonus 1** | Simulated outbound IVR voice call on no-reply escalation (`app/services/voice_caller.py`) | Shipped & Verified |
@@ -67,6 +73,21 @@ An automated, multilingual (English, Hinglish, Hindi Devanagari, Tamil) Non-Deli
 ```
 
 > **Single-worker invariant (`--workers 1`):** Both the per-API-key UTC-minute TMS rate limiter (`27 req/min`) and per-conversation `asyncio.Lock` live in-process. Keep uvicorn at `--workers 1` in Docker/Render so rate-limiting and turn serialization remain strictly authoritative.
+
+## Repository Map
+
+```text
+docs/discovery.md              # M1 discovery & scoping note
+ARCHITECTURE.md                # Mermaid diagrams, 5-table data model, trade-offs
+app/tms/                       # M2 resilient TMS client, 4-layer idempotency, pagination
+app/agent/                     # M3 multilingual orchestrator, validators, state framer
+app/safety/                    # M6 reversible PII vault, no-promise guard, strict STOP
+app/services/                  # Bonus voice_caller.py, reminders.py, background workers
+config/brands.yaml             # G2 per-brand tone, languages, allowed actions
+eval/                          # G1 300-conversation offline eval harness & JSON reports
+frontend/                      # M5 React + Tailwind Ops Console & WhatsApp Chat Simulator
+tests/ & scripts/blackbox_verify.py  # 232 pytest + 14/14 mock-tms + 8/8 live-sandbox
+```
 
 ## Verified G1 Benchmark & Model A/B Comparison
 

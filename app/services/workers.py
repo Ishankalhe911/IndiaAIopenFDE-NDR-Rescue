@@ -37,9 +37,10 @@ class BackgroundWorkers:
     def start(self) -> None:
         if self._tasks:
             return
-        self._tasks.append(asyncio.create_task(self._poller_loop(), name="tms-poller"))
+        if self._settings.enable_auto_poll:
+            self._tasks.append(asyncio.create_task(self._poller_loop(), name="tms-poller"))
         self._tasks.append(asyncio.create_task(self._reminder_loop(), name="reminder-sweeper"))
-        logger.info("BackgroundWorkers started (%d loops)", len(self._tasks))
+        logger.info("BackgroundWorkers started (%d loops, auto_poll=%s)", len(self._tasks), self._settings.enable_auto_poll)
 
     async def stop(self) -> None:
         for task in self._tasks:
