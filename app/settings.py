@@ -44,8 +44,10 @@ class Settings(BaseSettings):
         elif url.startswith("postgresql://") and "+asyncpg" not in url:
             url = "postgresql+asyncpg://" + url[len("postgresql://") :]
 
-        # asyncpg does not accept libpq's ?sslmode=... query param directly
-        if url.startswith("postgresql+asyncpg://") and "sslmode=" in url:
+        # asyncpg does not accept libpq's ?sslmode=... or ?channel_binding=... query params directly
+        if url.startswith("postgresql+asyncpg://") and (
+            "sslmode=" in url or "channel_binding=" in url
+        ):
             parts = urlsplit(url)
             filtered_qs = [
                 (k, v)

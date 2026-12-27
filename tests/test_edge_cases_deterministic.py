@@ -1348,4 +1348,30 @@ async def test_v11_ops_conversations_limit_and_sql_search(db_session_factory):
     await tms.aclose()
 
 
+@pytest.mark.asyncio
+async def test_v11_neon_url_hygiene_and_head_health(db_session_factory):
+    s_neon = Settings(
+        database_url="postgres://user:pass@ep-cool.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+    )
+    assert s_neon.async_database_url == "postgresql+asyncpg://user:pass@ep-cool.aws.neon.tech/neondb"
+    assert "sslmode" not in s_neon.async_database_url
+    assert "channel_binding" not in s_neon.async_database_url
+    assert s_neon.postgres_requires_ssl is True
+
+    s_cb_only = Settings(
+        database_url="postgresql://user:pass@ep-cool.aws.neon.tech/neondb?channel_binding=require"
+    )
+    assert s_cb_only.async_database_url == "postgresql+asyncpg://user:pass@ep-cool.aws.neon.tech/neondb"
+    assert "channel_binding" not in s_cb_only.async_database_url
+
+    app, tms = _make_app(FakeLlmClient([]))
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        r_get = await http.get("/health")
+        r_head = await http.head("/health")
+        assert r_get.status_code == 200
+        assert r_get.json() == {"status": "ok"}
+        assert r_head.status_code == 200
+    await tms.aclose()
+
+
 

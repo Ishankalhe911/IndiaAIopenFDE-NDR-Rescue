@@ -8,4 +8,3 @@ router = APIRouter(tags=["health"])
 async def health() -> dict[str, str]:
     """Lightweight liveness check with zero TMS calls."""
     return {"status": "ok"}
-
