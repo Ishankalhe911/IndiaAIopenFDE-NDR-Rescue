@@ -384,3 +384,62 @@ async def test_reattempt_retries_remote_protocol_error_with_same_idempotency_key
         assert writes[0].status == "succeeded"
         tl = await list_timeline_events(session, awb)
         assert [e.event_type for e in tl if e.event_type == "TMS_WRITE_OK"] == ["TMS_WRITE_OK"]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_401_fallback_binds_per_api_key_and_isolates_other_keys():
+    from app.tms.schemas import TmsValidationError
+
+    fallback_url = "https://fallback-tms.example.test"
+
+    async def fake_sleep(_seconds: float) -> None:
+        return None
+
+    limiter = PerKeyRateLimiter(sleep_fn=fake_sleep)
+    primary_cf_route = respx.get(f"{BASE_URL}/v1/pincodes/560034").mock(
+        return_value=httpx.Response(401, json={"error": {"code": "UNAUTHORIZED", "message": "bad key"}})
+    )
+    fallback_cf_route = respx.get(f"{fallback_url}/v1/pincodes/560034").mock(
+        return_value=httpx.Response(200, json={"pincode": "560034", "valid": True, "serviceable": True})
+    )
+    primary_ar_route = respx.get(f"{BASE_URL}/v1/pincodes/400013").mock(
+        return_value=httpx.Response(200, json={"pincode": "400013", "valid": True, "serviceable": True})
+    )
+    primary_bad_route = respx.get(f"{BASE_URL}/v1/pincodes/110001").mock(
+        return_value=httpx.Response(401, json={"error": {"code": "UNAUTHORIZED", "message": "bad key"}})
+    )
+    fallback_bad_route = respx.get(f"{fallback_url}/v1/pincodes/110001").mock(
+        return_value=httpx.Response(401, json={"error": {"code": "UNAUTHORIZED", "message": "still bad"}})
+    )
+
+    async with TmsClient(
+        BASE_URL,
+        limiter,
+        fallback_base_url=fallback_url,
+        sleep_fn=fake_sleep,
+    ) as client:
+        # 1. CloudFront-minted key hits primary -> 401 -> fallback 200 (cached for this key)
+        r1 = await client.check_pincode("cf_key", "560034")
+        assert r1.serviceable is True
+        assert primary_cf_route.call_count == 1
+        assert fallback_cf_route.call_count == 1
+
+        # 2. Second call for same key goes directly to fallback (no extra 401 on primary)
+        r2 = await client.check_pincode("cf_key", "560034")
+        assert r2.serviceable is True
+        assert primary_cf_route.call_count == 1
+        assert fallback_cf_route.call_count == 2
+
+        # 3. Different key still uses primary host
+        r3 = await client.check_pincode("ar_key", "400013")
+        assert r3.serviceable is True
+        assert primary_ar_route.call_count == 1
+
+        # 4. Invalid key returning 401 on both hosts is NOT cached and raises TmsValidationError(401)
+        with pytest.raises(TmsValidationError) as exc_info:
+            await client.check_pincode("bad_key", "110001")
+        assert exc_info.value.status_code == 401
+        assert "bad_key" not in client._key_base_urls
+        assert primary_bad_route.call_count == 1
+        assert fallback_bad_route.call_count == 1

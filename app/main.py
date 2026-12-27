@@ -45,6 +45,7 @@ def create_app(
     owns_tms_client = tms_client is None
     resolved_tms = tms_client or TmsClient(
         base_url=cfg.tms_base_url,
+        fallback_base_url=cfg.tms_fallback_base_url,
         rate_limiter=PerKeyRateLimiter(max_per_minute=cfg.tms_rate_limit_per_min),
         max_retries=cfg.tms_max_retries,
     )

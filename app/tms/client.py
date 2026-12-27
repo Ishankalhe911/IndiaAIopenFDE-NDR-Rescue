@@ -167,18 +167,22 @@ class TmsClient:
         base_url: str,
         rate_limiter: PerKeyRateLimiter,
         *,
+        fallback_base_url: str = "",
         max_retries: int = 6,
         http_client: httpx.AsyncClient | None = None,
         sleep_fn: SleepFn = asyncio.sleep,
         timeout: float = 15.0,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        self._base_url = base_url.rstrip("/")
+        self.base_url = self._base_url
+        self._fallback_base_url = fallback_base_url.strip().rstrip("/")
+        self._key_base_urls: dict[str, str] = {}
         self.rate_limiter = rate_limiter
         self.max_retries = max_retries
         self._sleep = sleep_fn
         self._owns_client = http_client is None
         self._http = http_client or httpx.AsyncClient(
-            base_url=self.base_url,
+            base_url=self._base_url,
             timeout=timeout,
         )
 
@@ -196,12 +200,12 @@ class TmsClient:
         base = min(_BACKOFF_BASE_SECONDS * (2**attempt), _BACKOFF_CAP_SECONDS)
         return base + random.uniform(0.0, 0.25)
 
-    def _url(self, path: str) -> str:
+    def _url(self, path: str, base: str | None = None) -> str:
         if path.startswith(("http://", "https://")):
             return path
         if not path.startswith("/"):
             path = "/" + path
-        return f"{self.base_url}{path}"
+        return f"{base or self._base_url}{path}"
 
     async def _request_with_retry(
         self,
@@ -221,12 +225,14 @@ class TmsClient:
         if idempotency_key is not None:
             headers["Idempotency-Key"] = idempotency_key
 
-        url = self._url(path)
+        base = self._key_base_urls.get(api_key, self._base_url)
+        tried_fallback = False
         last_status: int | None = None
 
         for attempt in range(self.max_retries + 1):
             await self.rate_limiter.acquire(api_key)
             attempt_no = attempt + 1
+            url = self._url(path, base=base)
             try:
                 resp = await self._http.request(
                     method,
@@ -254,6 +260,42 @@ class TmsClient:
                 ) from exc
 
             status = resp.status_code
+
+            if (
+                status == 401
+                and self._fallback_base_url
+                and not tried_fallback
+                and base != self._fallback_base_url
+            ):
+                tried_fallback = True
+                base = self._fallback_base_url
+                logger.info(
+                    "TMS 401 on %s %s; retrying key against fallback host",
+                    method,
+                    path,
+                )
+                await self.rate_limiter.acquire(api_key)
+                fb_url = self._url(path, base=base)
+                try:
+                    resp = await self._http.request(
+                        method,
+                        fb_url,
+                        params=params,
+                        json=json_body,
+                        headers=headers,
+                    )
+                    status = resp.status_code
+                except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+                    last_status = None
+                    if attempt < self.max_retries:
+                        await self._sleep(self._backoff_seconds(attempt))
+                        continue
+                    raise TmsTransientError(
+                        f"TMS transport error after {attempt_no} attempts: {type(exc).__name__}",
+                        last_status=None,
+                    ) from exc
+                if status != 401:
+                    self._key_base_urls[api_key] = self._fallback_base_url
 
             if 200 <= status < 300:
                 try:

@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     gemini_output_inr_per_1m: float = 212.5
 
     tms_base_url: str = "https://em6eedf3kv.ap-south-1.awsapprunner.com"
+    tms_fallback_base_url: str = ""
     tms_default_api_key: str = ""
     tms_rate_limit_per_min: int = 27
     tms_max_retries: int = 6
