@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.orchestrator import ConversationOrchestrator
@@ -113,8 +113,10 @@ async def list_ops_conversations(
     reason_code: str | None = None,
     needs_human: bool | None = None,
     search: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 150,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[dict[str, Any]]:
-    """Return PII-masked ops queue ordered by needs_human DESC, updated_at DESC."""
+    """Return paginated PII-masked ops queue ordered by needs_human DESC, updated_at DESC."""
     stmt = (
         select(Conversation, Shipment)
         .join(Shipment, Conversation.awb == Shipment.awb)
@@ -131,14 +133,20 @@ async def list_ops_conversations(
         stmt = stmt.where(Shipment.reason_code == reason_code)
     if needs_human is not None:
         stmt = stmt.where(Conversation.needs_human.is_(needs_human))
+    if search and search.strip():
+        pattern = f"%{search.strip().casefold()}%"
+        stmt = stmt.where(
+            or_(
+                func.lower(Conversation.awb).like(pattern),
+                func.lower(Shipment.brand).like(pattern),
+            )
+        )
 
+    stmt = stmt.limit(limit).offset(offset)
     rows = (await session.execute(stmt)).all()
-    search_lc = search.strip().casefold() if search and search.strip() else None
 
     out: list[dict[str, Any]] = []
     for conv, ship in rows:
-        if search_lc and search_lc not in conv.awb.casefold() and search_lc not in ship.brand.casefold():
-            continue
         out.append(
             {
                 "conversation_id": conv.id,

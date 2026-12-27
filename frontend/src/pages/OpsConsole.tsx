@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   api,
+  formatIstTime,
   type OpsConversationDetail,
   type OpsConversationRow,
   type OpsMetrics,
@@ -38,6 +39,21 @@ const REASON_OPTIONS = [
   'CUSTOMER_REFUSED',
   'FUTURE_DELIVERY_REQUESTED',
 ];
+
+const PILOT_BRANDS = [
+  'Bewakoof',
+  'Bombay Shaving Co',
+  'Lenskart Lite',
+  'Mamaearth',
+  'Plum',
+  'Snitch',
+  'Sugar Cosmetics',
+  'The Souled Store',
+  'Wakefit',
+  'boAt',
+];
+
+const QUEUE_PAGE_STEP = 150;
 
 function formatTtr(seconds: number): string {
   if (!seconds || seconds <= 0) return '—';
@@ -64,6 +80,7 @@ export default function OpsConsole() {
   const [brandFilter, setBrandFilter] = useState('all');
   const [reasonFilter, setReasonFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [listLimit, setListLimit] = useState(QUEUE_PAGE_STEP);
 
   const [opsReply, setOpsReply] = useState('');
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -94,7 +111,7 @@ export default function OpsConsole() {
 
   const loadList = useCallback(async () => {
     try {
-      const params: Record<string, string> = {};
+      const params: Record<string, string> = { limit: String(listLimit) };
       if (tab === 'needs_human') params.needs_human = 'true';
       else if (tab !== 'all') params.status = tab;
       if (brandFilter !== 'all') params.brand = brandFilter;
@@ -111,7 +128,7 @@ export default function OpsConsole() {
     } catch (err) {
       flash('err', err instanceof Error ? err.message : 'Failed to load ops data');
     }
-  }, [tab, brandFilter, reasonFilter, search, selectedId]);
+  }, [tab, brandFilter, reasonFilter, search, listLimit, selectedId]);
 
   const loadDetail = useCallback(async (id: string) => {
     try {
@@ -139,7 +156,7 @@ export default function OpsConsole() {
   }, [selectedId, loadDetail]);
 
   const brandOptions = useMemo(
-    () => Array.from(new Set(rows.map((r) => r.brand))).sort(),
+    () => Array.from(new Set([...PILOT_BRANDS, ...rows.map((r) => r.brand)])).sort(),
     [rows],
   );
 
@@ -447,6 +464,22 @@ export default function OpsConsole() {
               </button>
             ))}
           </div>
+          {rows.length > 0 && (
+            <div className="px-3.5 py-2 border-t border-slate-100 bg-slate-50 flex items-center justify-between text-[10px] text-slate-500">
+              <span>
+                Showing {rows.length}
+                {metrics ? ` of ${metrics.total_conversations}` : ''}
+              </span>
+              {rows.length >= listLimit && listLimit < 500 && (
+                <button
+                  onClick={() => setListLimit((cur) => Math.min(500, cur + QUEUE_PAGE_STEP))}
+                  className="text-emerald-700 hover:underline font-medium"
+                >
+                  Load more
+                </button>
+              )}
+            </div>
+          )}
         </aside>
 
         {/* Center Thread */}
@@ -661,7 +694,7 @@ export default function OpsConsole() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold font-mono text-slate-800">{ev.event_type}</span>
                       <span className="text-[10px] text-slate-400 whitespace-nowrap">
-                        {ev.created_at ? new Date(ev.created_at).toLocaleTimeString() : ''}
+                        {formatIstTime(ev.created_at, true)}
                       </span>
                     </div>
                     {Object.keys(ev.detail || {}).length > 0 && (

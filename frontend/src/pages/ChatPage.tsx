@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
-import { api, type ChatState } from '../api';
+import { api, formatIstTime, type ChatState } from '../api';
 
 const QUICK_CHIPS = [
   'Deliver tomorrow morning',
@@ -298,7 +298,7 @@ export default function ChatPage() {
                   ))}
                   {m.created_at && (
                     <div className="text-[10px] text-slate-400 text-right mt-1">
-                      {new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {formatIstTime(m.created_at)}
                     </div>
                   )}
                 </div>

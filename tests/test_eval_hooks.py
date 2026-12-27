@@ -245,11 +245,7 @@ async def test_address_update_3_turn_bad_pincode_recovery_and_zero_pii_in_llm(db
                 detected_language="hinglish",
                 reply_text="Pincode galat lag raha hai.",
             ),
-            AgentTurnOutput(
-                intent="address_update",
-                detected_language="hinglish",
-                reply_text="Confirm karein: [ADDR_LINE1], [LANDMARK], [PINCODE]?",
-            ),
+            # Turn 2 ("Sorry, 411021 hai") is deterministically staged before LLM classification.
             AgentTurnOutput(
                 intent="address_update",
                 detected_language="hinglish",
