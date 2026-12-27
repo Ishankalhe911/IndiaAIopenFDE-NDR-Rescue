@@ -17,6 +17,7 @@ __all__ = [
     "IST_TZ",
     "DateValidationResult",
     "SlotName",
+    "detect_explicit_invalid_date",
     "extract_unique_slot",
     "get_ist_today",
     "get_valid_reattempt_dates",
@@ -201,3 +202,53 @@ def validate_pincode_format(raw: str | None) -> tuple[bool, str | None, str | No
     if not _PINCODE_FORMAT_RE.match(cleaned):
         return False, cleaned, "INVALID_FORMAT"
     return True, cleaned, None
+
+
+_INVALID_SUNDAY_RE = re.compile(
+    r"(?:\b(?:sunday|ravivar|itwar)\b|रविवार|इतवार|ஞாயிறு)",
+    re.IGNORECASE,
+)
+_INVALID_TODAY_RE = re.compile(
+    r"(?:\b(?:today|aaj)\b|आज|இன்று)",
+    re.IGNORECASE,
+)
+_VALID_DAY_TOKEN_RE = re.compile(
+    r"(?:\b(?:tomorrow|kal|parso|monday|mon|tuesday|tue|wednesday|wed|"
+    r"thursday|thu|friday|fri|saturday|sat)\b|कल|நாளை)",
+    re.IGNORECASE,
+)
+_MONTH_ABBRS = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+
+
+def _mentions_day_number(text: str, day_num: int) -> bool:
+    pat = re.compile(
+        rf"(?<![\d₹#])0?{day_num}\s*(?:st|nd|rd|th|tarikh|tareekh|ko|{_MONTH_ABBRS})\b",
+        re.IGNORECASE,
+    )
+    for m in pat.finditer(text):
+        prefix = text[max(0, m.start() - 10) : m.start()]
+        if re.search(r"(?:rs\.?|inr|₹)\s*$", prefix, re.IGNORECASE):
+            continue
+        return True
+    return False
+
+
+def detect_explicit_invalid_date(
+    text: str,
+    valid_dates: list[date],
+    today_ist: date,
+) -> Literal["sunday", "today"] | None:
+    """Detect explicit Sunday/today requests when no valid alternate date is mentioned."""
+    if not text or not text.strip():
+        return None
+    if _VALID_DAY_TOKEN_RE.search(text):
+        return None
+    if any(_mentions_day_number(text, vd.day) for vd in valid_dates):
+        return None
+    if _INVALID_SUNDAY_RE.search(text):
+        return "sunday"
+    if today_ist not in valid_dates and (
+        _INVALID_TODAY_RE.search(text) or _mentions_day_number(text, today_ist.day)
+    ):
+        return "today"
+    return None

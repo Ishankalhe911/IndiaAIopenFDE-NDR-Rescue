@@ -530,7 +530,7 @@ async def test_sunday_and_too_far_dates_rejected_before_tms_call(db_session_fact
     )
     llm = FakeLlmClient(
         [
-            AgentTurnOutput(intent="reattempt", detected_language="en", day_offset=2, slot="morning", reply_text="Sure Sunday!"),
+            # Turn 1 ("Sunday morning") is deterministically rejected before the LLM call.
             AgentTurnOutput(intent="reattempt", detected_language="en", day_offset=4, slot="evening", reply_text="Sure +4!"),
         ]
     )

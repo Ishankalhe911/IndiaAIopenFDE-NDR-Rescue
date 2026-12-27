@@ -124,6 +124,12 @@ def _format_pending_address(pii_vault: dict[str, Any], city: str, pincode: str) 
     return ", ".join(parts)
 
 
+_GUARD_HANDOVER_RE = re.compile(
+    r"(?:\b(?:watchman|guard|security|gate|neighbou?r|padosi)\b|चौकीदार|गार्ड|पड़ोसी|காவலாளி)",
+    re.IGNORECASE,
+)
+
+
 def render_state_block(
     event: str,
     *,
@@ -141,6 +147,7 @@ def render_state_block(
     current_pincode: str = "",
     target_city: str = "",
     reason_detail: str = "",
+    is_cod: bool = False,
 ) -> str:
     """Render deterministic, factual, tone-aligned reply blocks for hard state transitions."""
     lang = language if language in ("en", "hinglish", "hi", "ta") else "en"
@@ -156,13 +163,21 @@ def render_state_block(
         slot = str(payload.get("slot") or "")
         note = str(payload.get("note") or "").strip()
         note_sfx = f" (note: {note})" if note else ""
+        cod_nudge = ""
+        if is_cod and note and _GUARD_HANDOVER_RE.search(note):
+            cod_nudge = {
+                "en": f" Please ensure exact cash (₹{cod_amount}) is ready at handover, or let me know if you prefer an online UPI link first.",
+                "hinglish": f" Kripya handover par exact cash (₹{cod_amount}) ready rakhein, ya pehle online UPI link le sakte hain.",
+                "hi": f" कृपया हैंडओवर के लिए सटीक नकद (₹{cod_amount}) तैयार रखें, या पहले ऑनलाइन UPI लिंक चुन सकते हैं।",
+                "ta": f" ஒப்படைப்பின் போது சரியான தொகையை (₹{cod_amount}) தயாராக வைக்கவும், அல்லது முதலில் ஆன்லைன் UPI லிங்க் பெறலாம்.",
+            }[lang]
         core = {
             "en": f"Please confirm if we should schedule delivery of your {brand} order ({item_summary}) on {dt} during the {slot} slot{note_sfx}.",
             "hinglish": f"Kripya batayein kya hum aapke {brand} order ({item_summary}) ki delivery {dt} ko {slot} slot mein schedule karein{note_sfx}?",
             "hi": f"क्या हम आपके {brand} ऑर्डर ({item_summary}) की डिलीवरी {dt} को {slot} स्लॉट में शेड्यूल करें{note_sfx}?",
             "ta": f"உங்கள் {brand} ஆர்டரின் ({item_summary}) டெலிவரியை {dt} அன்று {slot} நேரத்தில் பதிவு செய்யலாமா{note_sfx}?",
         }[lang]
-        return f"{core} {cta}"
+        return f"{core}{cod_nudge} {cta}"
 
     if event == "STAGED_ADDRESS_UPDATE":
         city = str(payload.get("city") or orig_city)

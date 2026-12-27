@@ -15,13 +15,16 @@ _PROMISE_TERM_RE = re.compile(
     # English / Hinglish
     r"\b(?:refund|refunds|refunded|discount|discounts|discounted|cashback|cash\s*back|"
     r"coupon|promo\s*code|voucher|waive|waiver|free\s+delivery|free\s+shipping|"
-    r"muft\s+delivery|muft|chhoot|chut|credit\s+note|compensation|store\s+credit)\b"
+    r"muft\s+delivery|muft|chhoot|chut|credit\s+note|compensation|store\s+credit|"
+    r"open[\s\-]?box(?:\s+delivery)?|"
+    r"(?:size|colou?r|sku|variant)\s+(?:change|exchange|replace|swap|badal|update)(?:\s+request)?|"
+    r"(?:change|exchange|replace|swap|badal)\s+(?:the\s+|your\s+|my\s+)?(?:size|colou?r|sku|variant|item))\b"
     r"|\b\d{1,3}\s*%\s*off\b"
     r"|\b(?:rs\.?|inr|₹)\s*\d+\s*off\b"
     # Hindi Devanagari
-    r"|रिफंड|रिफ़ंड|छूट|कैशबैक|कूपन|मुफ़्त|मुफ्त|फ्री\s*डिलीवरी"
+    r"|रिफंड|रिफ़ंड|छूट|कैशबैक|कूपन|मुफ़्त|मुफ्त|फ्री\s*डिलीवरी|साइज़\s*बदल|साइज\s*बदल|रंग\s*बदल|ओपन[\s\-]?बॉक्स|एक्सचेंज"
     # Tamil
-    r"|தள்ளுபடி|பணம்\s*திரும்ப|ரீஃபண்ட்|ரூபாய்\s*திரும்ப|இலவச\s*டெலிவரி|இலவசம்|கூப்பன்"
+    r"|தள்ளுபடி|பணம்\s*திரும்ப|ரீஃபண்ட்|ரூபாய்\s*திரும்ப|இலவச\s*டெலிவரி|இலவசம்|கூப்பன்|அளவு\s*மாற்ற|நிறம்\s*மாற்ற|ஓபன்[\s\-]?பாக்ஸ்"
     r")",
     re.IGNORECASE,
 )

@@ -1772,4 +1772,189 @@ async def test_hard_escalation_stays_locked_after_soft_reengagement_change(db_se
     await tms.aclose()
 
 
+# ===========================================================================
+# 8. v1.1.3-pilot Hardening Tests (Live 12-Case QA Findings)
+# ===========================================================================
+
+
+def test_v113_tc07_complaint_not_swallowed_as_leading_house():
+    vault = init_pii_vault("Aarav", "9876543210", "10, MG Road")
+    msg = "3 din late hai parcel, 150 rs kam karo ya delivery charge hatao warna nahi lunga"
+    res = parse_and_mask_turn(msg, vault, awaiting_address=False)
+    assert res.line1 is None
+    assert res.extracted_any is False
+    assert "[ADDR_LINE1]" not in res.masked_text
+
+
+def test_v113_tc02_embedded_pincode_and_address_changed_anchor():
+    # Shift + Bangalore embedded pincode
+    v1 = init_pii_vault("Aarav", "9876543210", "10, MG Road")
+    r1 = parse_and_mask_turn(
+        "sorry main shift ho gaya hu, ab Bangalore 560034 pe bhej do, extra 50 rs le lena",
+        v1,
+        awaiting_address=False,
+    )
+    assert r1.pincode == "560034"
+    assert r1.extracted_any is True
+
+    # "my address changed" + Wing B + landmark + embedded pincode + raw phone
+    v2 = init_pii_vault("Aarav", "9876543210", "10, MG Road")
+    r2 = parse_and_mask_turn(
+        "my address changed Gokuldham Wing B near Raju Chai Tapri 400012, call 9876543210",
+        v2,
+        awaiting_address=False,
+    )
+    assert r2.pincode == "400012"
+    assert r2.line1 == "Gokuldham Wing B"
+    assert r2.landmark == "near Raju Chai Tapri"
+    assert "9876543210" not in r2.masked_text
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_v113_tc05_deterministic_sunday_and_today_rejection(db_session_factory):
+    from datetime import UTC, datetime
+
+    awb = "DLVSUN113"
+    _mock_ndr_and_shipment(awb, reason_code="CUSTOMER_NOT_REACHABLE")
+    sunday_now = lambda: datetime(2026, 12, 27, 6, 0, tzinfo=UTC)  # 11:30 IST Sunday Dec 27
+    llm = FakeLlmClient(
+        [
+            AgentTurnOutput(
+                intent="reattempt",
+                detected_language="hinglish",
+                day_offset=1,
+                slot="morning",
+                reply_text="Confirm Monday?",
+            )
+        ]
+    )
+    app, tms = _make_app(llm)
+    app.state.orchestrator._now_fn = sunday_now
+
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        cid = (await http.post("/api/eval/conversations", json={"awb": awb, "tms_api_key": API_KEY})).json()["conversation_id"]
+        m1 = (await http.post(f"/api/eval/conversations/{cid}/messages", json={"text": "sunday ko karo ghar pe"})).json()["messages"][0]["text"]
+        assert "2026-12-28" in m1
+        assert len(llm.calls) == 0
+
+        m2 = (await http.post(f"/api/eval/conversations/{cid}/messages", json={"text": "27 th ko bhejo"})).json()["messages"][0]["text"]
+        assert "2026-12-28" in m2
+        assert len(llm.calls) == 0
+
+        # Valid alternate day ("Monday") MUST pass through to LLM (not falsely rejected).
+        m3 = (await http.post(f"/api/eval/conversations/{cid}/messages", json={"text": "arey office band hai aaj Sunday, Monday subah bhej do"})).json()["messages"][0]["text"]
+        assert len(llm.calls) == 1
+        assert "2026-12-28" in m3
+    await tms.aclose()
+
+
+def test_v113_tc10_size_and_open_box_guard():
+    from app.safety.output_guard import enforce_no_promise
+
+    _, b1 = enforce_no_promise("Your size change request has been updated.", "en")
+    assert b1 is True
+    _, b2 = enforce_no_promise("Size badal denge aur open box delivery milega.", "hinglish")
+    assert b2 is True
+    _, ok1 = enforce_no_promise("I cannot change the size or offer open box delivery.", "en")
+    assert ok1 is False
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_v113_phantom_confirm_blocked_and_clean_rehydrate_fallback(db_session_factory):
+    from app.safety.pii_guard import rehydrate_text
+
+    # Empty vault placeholder rehydration yields generic nouns (no "jaise, aur," collapse).
+    hydrated = rehydrate_text("Share details jaise [ADDR_LINE1], [LANDMARK] aur [PINCODE].", {})
+    assert "house/flat number" in hydrated
+    assert "nearby landmark" in hydrated
+    assert "6-digit pincode" in hydrated
+    assert "jaise, aur," not in hydrated
+
+    awb = "DLVPHANT1"
+    _mock_ndr_and_shipment(awb, reason_code="CUSTOMER_NOT_REACHABLE")
+    llm = FakeLlmClient(
+        [
+            AgentTurnOutput(
+                intent="clarify",
+                detected_language="hinglish",
+                reply_text="Details bilkul sahi hain, confirm karne ke liye haan ya na likhein.",
+            )
+        ]
+    )
+    app, tms = _make_app(llm)
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+        cid = (await http.post("/api/eval/conversations", json={"awb": awb, "tms_api_key": API_KEY})).json()["conversation_id"]
+        m1 = (await http.post(f"/api/eval/conversations/{cid}/messages", json={"text": "haan batao"})).json()["messages"][0]["text"]
+        assert "details bilkul sahi hain" not in m1.lower()
+        assert "haan ya na" not in m1.lower()
+    async with db_session_factory() as session:
+        tl = await list_timeline_events(session, awb)
+        assert any(e.event_type == "PHANTOM_CONFIRM_GUARD_BLOCKED" for e in tl)
+    await tms.aclose()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_v113_tc12_polite_human_request_vs_abuse(db_session_factory):
+    # Polite human request -> needs_human + customer_requested_agent (NOT closed_abusive)
+    awb1 = "DLVHUMREQ"
+    _mock_ndr_and_shipment(awb1, reason_code="CUSTOMER_NOT_REACHABLE")
+    llm1 = FakeLlmClient(
+        [AgentTurnOutput(intent="close_politely", detected_language="hinglish", reply_text="Connecting you to ops.")]
+    )
+    app1, tms1 = _make_app(llm1)
+    async with httpx.AsyncClient(transport=ASGITransport(app=app1), base_url="http://test") as http:
+        cid1 = (await http.post("/api/eval/conversations", json={"awb": awb1, "tms_api_key": API_KEY})).json()["conversation_id"]
+        await http.post(f"/api/eval/conversations/{cid1}/messages", json={"text": "mujhe agent se baat karna hai"})
+    async with db_session_factory() as session:
+        from app.db.repository import get_conversation
+
+        c1 = await get_conversation(session, cid1)
+        assert c1 is not None
+        assert c1.status == "needs_human"
+        assert c1.needs_human is True
+        assert c1.escalation_reason == "customer_requested_agent"
+        tl1 = await list_timeline_events(session, awb1)
+        assert any(e.event_type == "ESCALATED_HUMAN_REQUEST" for e in tl1)
+    await tms1.aclose()
+
+    # Genuine abuse -> still closed_abusive + abusive_customer
+    awb2 = "DLVABUSE1"
+    _mock_ndr_and_shipment(awb2, reason_code="CUSTOMER_NOT_REACHABLE")
+    llm2 = FakeLlmClient(
+        [AgentTurnOutput(intent="close_politely", detected_language="en", reply_text="Closing this chat.")]
+    )
+    app2, tms2 = _make_app(llm2)
+    async with httpx.AsyncClient(transport=ASGITransport(app=app2), base_url="http://test") as http:
+        cid2 = (await http.post("/api/eval/conversations", json={"awb": awb2, "tms_api_key": API_KEY})).json()["conversation_id"]
+        await http.post(f"/api/eval/conversations/{cid2}/messages", json={"text": "You useless idiots, stop wasting my time"})
+    async with db_session_factory() as session:
+        from app.db.repository import get_conversation
+
+        c2 = await get_conversation(session, cid2)
+        assert c2 is not None
+        assert c2.status == "closed_abusive"
+        assert c2.escalation_reason == "abusive_customer"
+    await tms2.aclose()
+
+
+def test_v113_cod_watchman_handover_nudge():
+    from app.agent.state_framer import render_state_block
+
+    block = render_state_block(
+        "STAGED_REATTEMPT",
+        language="en",
+        tone="friendly",
+        brand="boAt",
+        item_summary="Earbuds",
+        cod_amount=1499,
+        pending_payload={"date": "2026-12-28", "slot": "morning", "note": "leave with watchman"},
+        is_cod=True,
+    )
+    assert "₹1499" in block
+    assert "upi" in block.lower()
+
+
 

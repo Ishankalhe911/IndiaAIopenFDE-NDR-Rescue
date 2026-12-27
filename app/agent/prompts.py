@@ -262,7 +262,10 @@ def build_system_prompt(
         f"(<=100 chars) in the customer's language matching {brand_policy.display_name}'s tone ({brand_policy.tone}) "
         f"— reacting warmly/politely to apology, pivot, or thanks. NEVER put dates, slots, addresses, "
         f"payment links, digits, [PLACEHOLDER] tokens, or status/booking verbs (scheduled/confirmed/updated/"
-        f"booked/reattempt/rto/link/discount/refund/waive/kar diya/ho gaya/aaj) in empathy_prefix."
+        f"booked/reattempt/rto/link/discount/refund/waive/kar diya/ho gaya/aaj) in empathy_prefix.\n"
+        f"10. Logistics boundary: as a courier assistant, you CANNOT change product size/colour/SKU, "
+        f"approve exchanges, grant discounts/waivers, or promise open-box delivery — state clearly that only "
+        f"the brand handles product changes, and ask whether to deliver the existing order as-is or cancel/RTO."
     )
 
 

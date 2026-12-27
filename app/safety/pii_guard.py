@@ -30,6 +30,15 @@ _PINCODE_TRAILING_RE = re.compile(
 _PINCODE_STANDALONE_AWAITING_RE = re.compile(
     r"^\s*(?<!\d)(\d{4,10})(?!\d)\s*[.।!?,\\]*$",
 )
+_PINCODE_EMBEDDED_RE = re.compile(r"(?<!\d)(?<!#)(?<!₹)([1-9]\d{5})(?!\d)")
+_EMBEDDED_PIN_BAD_PREFIX_RE = re.compile(
+    r"(?:rs\.?|inr|₹|order\s*#?|awb\s*#?)\s*$",
+    re.IGNORECASE,
+)
+_MAJOR_CITY_HINT_RE = re.compile(
+    r"\b(?:mumbai|pune|delhi|bangalore|bengaluru|chennai|hyderabad|kolkata|ahmedabad|jaipur|noida|gurgaon|gurugram)\b",
+    re.IGNORECASE,
+)
 _EMBEDDED_PINCODE_RE = re.compile(r"(?<!\d)[1-9]\d{5}(?!\d)")
 
 _NON_ADDRESS_INTENT_RE = re.compile(
@@ -47,7 +56,8 @@ _NON_ADDRESS_INTENT_RE = re.compile(
     r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{1,2}(?:st|nd|rd|th)|\d{4}-\d{2}-\d{2})\b"
     r"|सुबह|दोपहर|शाम|காலை|மதியம்|மாலை"
     # Discount / refund / cashback demands or abuse
-    r"|\b(?:discount|refund|cashback|free\s+delivery|useless|idiot|stupid|fraud|scam|waste|wasting)\b"
+    r"|\b(?:discount|refund|cashback|free\s+delivery|late|charge|charges|kam\s+karo|hatao|open[\s\-]?box|"
+    r"useless|idiot|stupid|fraud|scam|waste|wasting)\b"
     r"|%|छूट|रिफंड|தள்ளுபடி"
     r")",
     re.IGNORECASE,
@@ -127,6 +137,7 @@ _LANDMARK_POSTFIX_RE = re.compile(
 # Stop cleanly before temporal/date/slot/keyword boundaries so Gemini still sees dates & slots.
 _INLINE_LM_STOP = (
     r"(?:\s*(?:[,;।]|$)"
+    r"|\s+[1-9]\d{5}(?!\d)"
     r"|\s+\b(?:day\s+after\s+tomorrow|today|tomorrow|kal|parso|aaj|"
     r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
     r"morning|afternoon|evening|subah|dopahar|shaam|sham|"
@@ -150,6 +161,9 @@ _DUP_LANDMARK_PREP_RE = re.compile(
 # Negative lookahead prevents matching "The address is wrong. It is ..."
 _ADDR_ANCHOR_RE = re.compile(
     r"\b(?:new\s+addr(?:ess)?|address\s+is\s+(?!(?:wrong|galat|incorrect|missing|incomplete|bad|old|not)\b)|"
+    r"my\s+address\s+(?:has\s+)?changed|"
+    r"address\s+(?:changed|badal\s+gaya|change\s+ho\s+gaya)|"
+    r"shift(?:ed)?\s+(?:ho\s+gaya|to)\b|"
     r"change\s+(?:my\s+)?(?:delivery\s+)?(?:location|address)\s+to\b|"
     r"update\s+(?:my\s+)?(?:delivery\s+)?(?:location|address)\s+to\b|"
     r"(?:deliver|send)\s+(?:(?:it|tomorrow|today|kal|parso)\s+)?to\b|"
@@ -168,7 +182,16 @@ _PLACEHOLDER_TOKENS_RE = re.compile(
     r"\[(?:NAME|PHONE|EMAIL|ADDR_LINE1|LANDMARK|PINCODE|ORIG_ADDR|UNPARSED_ADDR)\]",
     re.IGNORECASE,
 )
-_LEADING_HOUSE_RE = re.compile(r"^\d{1,5}[A-Za-z]?(?:[/\-]\d{1,4})?\s+[A-Za-z]")
+_LEADING_HOUSE_RE = re.compile(
+    r"^\d{1,5}[A-Za-z]?(?:[/\-]\d{1,4})?\s+"
+    r"(?!(?:din|day|days|ghanta|ghante|hour|hours|hr|hrs|min|mins|minute|minutes|"
+    r"baje|bje|am|pm|a\.m|p\.m|rs|rupee|rupees|rupaye|inr|item|items|order|orders|"
+    r"piece|pieces|unit|units|baar|attempt|attempts|week|weeks|hafta|hafte|"
+    r"month|months|mahine|year|years|saal|percent|ko|tarikh|tareekh|"
+    r"st|nd|rd|th|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b)"
+    r"[A-Za-z]",
+    re.IGNORECASE,
+)
 
 # Major Indian metro 3-digit pincode prefixes for cross-city check when TMS omits city
 MAJOR_METRO_PREFIXES: dict[str, str] = {
@@ -208,7 +231,7 @@ _LINE1_HINT_RE = re.compile(
     r"(?:"
     r"\b(?:flat|house|plot|apt|apartment|apartments|floor|flr|room|door|bldg|building|"
     r"sector|sec|lane|cross|road|rd|street|st|colony|nagar|block|blk|phase|"
-    r"extension|ext|layout|enclave|vihar|society|tower|towers|residency|"
+    r"extension|ext|layout|enclave|vihar|society|tower|towers|residency|wing|"
     r"gali|marg|chowk|gardens|heights|villa|kothi|makan|ward)\b"
     r"|\bmain\s+(?:road|rd|street|st|bazaar|bazar|market|cross|lane|avenue|ave|chowk)\b"
     r"|\bpark\s+(?:extension|ext|road|rd|street|st|avenue|ave|colony|nagar|enclave|vihar|layout)\b"
@@ -372,6 +395,17 @@ def _extract_pincode(
         match = _PINCODE_STANDALONE_AWAITING_RE.match(text)
         if match:
             return match.group(1), match.span(0)
+    if (
+        awaiting_address
+        or _ADDR_ANCHOR_RE.search(text)
+        or _LINE1_HINT_RE.search(text)
+        or _MAJOR_CITY_HINT_RE.search(text)
+    ):
+        for match in _PINCODE_EMBEDDED_RE.finditer(text):
+            prefix = text[max(0, match.start() - 16) : match.start()]
+            if _EMBEDDED_PIN_BAD_PREFIX_RE.search(prefix):
+                continue
+            return match.group(1), match.span(0)
     return None, None
 
 
@@ -493,10 +527,15 @@ def _extract_line1(
     # Guard against pure correction phrases like "Sorry" / "maaf kijiye"
     if not _LINE1_HINT_RE.search(working) and not _LEADING_HOUSE_RE.search(working):
         return None
-    # When not explicitly collecting an address and no landmark/pincode anchor was found,
-    # require a digit (house/flat/sector/plot number) so conversational replies never turn into [ADDR_LINE1].
-    if not awaiting_address and not had_anchor and landmark_span is None and pincode_span is None and not any(ch.isdigit() for ch in working):
-        return None
+    # On non-address turns with no anchor/pincode/landmark, require an actual structural keyword
+    # and reject complaint/discount/refusal sentences.
+    if not awaiting_address and not had_anchor and landmark_span is None and pincode_span is None:
+        if not _LINE1_HINT_RE.search(working):
+            return None
+        if _NON_ADDRESS_INTENT_RE.search(working):
+            return None
+        if not any(ch.isdigit() for ch in working):
+            return None
     return working
 
 
@@ -629,6 +668,15 @@ def rehydrate_text(masked_text: str, vault: dict[str, Any]) -> str:
             cleaned_val = strip_placeholder_tokens(value) or ""
             if cleaned_val:
                 out = out.replace(token, cleaned_val)
+    # Generic noun fallback for missing address placeholders so LLM prose never degrades to "jaise, aur,".
+    _missing_fallbacks = (
+        ("[ADDR_LINE1]", "house/flat number"),
+        ("[LANDMARK]", "nearby landmark"),
+        ("[PINCODE]", "6-digit pincode"),
+    )
+    for token, fallback_label in _missing_fallbacks:
+        if token in out:
+            out = out.replace(token, fallback_label)
     # Final hard safety net: strip any remaining unhydrated [PLACEHOLDER] token,
     # deduplicate repeated adjacent landmark prepositions ("near near Shivaji Bus Stop"),
     # and collapse orphaned comma/punctuation runs (e.g. ": , , ." -> ".").

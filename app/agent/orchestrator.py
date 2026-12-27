@@ -22,6 +22,7 @@ from app.agent.state_framer import (
     stitch_framed_reply,
 )
 from app.agent.validators import (
+    detect_explicit_invalid_date,
     extract_unique_slot,
     get_ist_today,
     get_valid_reattempt_dates,
@@ -68,7 +69,53 @@ NowFn = Callable[[], datetime]
 _WRITE_ACTIONS = frozenset({"reattempt", "address_update", "prepaid", "rto"})
 
 _META_NOTE_RE = re.compile(
-    r"^(?:(?:customer|user)\s+(?:requested|wants|asked|prefers)|re-?delivery\s+for\b)",
+    r"^(?:(?:customer|user)\s+(?:requested|wants|asked|prefers|confirmed)|re-?delivery\s+for\b)",
+    re.IGNORECASE,
+)
+
+_PHANTOM_CONFIRM_RE = re.compile(
+    r"(?:\breply\s+yes\b|\byes\s*/\s*no\b|\byes\s+or\s+no\b|\bhaan\s+ya\s+na\b|"
+    r"\bkya\s+aap\s+isse\s+confirm\b|\bdetails\s+bilkul\s+sahi\s+hain\b|"
+    r"\bconfirm\s+karne\s+ke\s+liye\b|\bnote\s+kar\s+liya\s+hai\b|"
+    r"\bschedule\s+kiya\s+ja\s+raha\s+hai\b|\bupdate\s+karne\s+ja\s+rahe\s+hain\b)",
+    re.IGNORECASE,
+)
+
+_CLARIFY_MISSING_INPUT_MSG: dict[str, str] = {
+    "en": (
+        "Could you please share the exact option you prefer — a valid delivery date and slot "
+        "(morning/afternoon/evening), your complete address with a 6-digit pincode, an online UPI "
+        "prepaid link, or cancelling/returning (RTO)?"
+    ),
+    "hinglish": (
+        "Kripya apni exact preference batayein — valid delivery date aur slot "
+        "(morning/afternoon/evening), poora address aur 6-digit pincode, online UPI prepaid link, "
+        "ya cancel/return (RTO)?"
+    ),
+    "hi": (
+        "कृपया अपनी सटीक पसंद बताएं — मान्य डिलीवरी तारीख और स्लॉट (सुबह/दोपहर/शाम), "
+        "पूरा पता और 6 अंकों का पिनकोड, ऑनलाइन UPI प्रीपेड लिंक, या कैंसल/रिटर्न (RTO)?"
+    ),
+    "ta": (
+        "தயவுசெய்து உங்களுக்கு விருப்பமான தேர்வைப் பகிரவும் — செல்லுபடியாகும் தேதி மற்றும் நேரம் "
+        "(காலை/மதியம்/மாலை), 6 இலக்க பின்கோடுடன் முழு முகவரி, ஆன்லைன் UPI லிங்க், அல்லது ரத்து/RTO?"
+    ),
+}
+
+_POLITE_HUMAN_REQ_RE = re.compile(
+    r"(?:\b(?:talk\s+to\s+(?:an?\s+)?(?:human|agent|representative|executive|person|someone)|"
+    r"human\s+(?:agent|support|ops|representative)|customer\s+care|"
+    r"agent\s+se\s+baat|insaan\s+se\s+baat|executive\s+se\s+baat|"
+    r"call\s+(?:me|karo)|connect\s+(?:me\s+)?to\s+(?:an?\s+)?agent)\b"
+    r"|कस्टमर\s*केयर|एजेंट\s*से\s*बात|மனித|ஏஜென்ட்)",
+    re.IGNORECASE,
+)
+
+_ABUSE_TOKENS_RE = re.compile(
+    r"(?:\b(?:idiot|idiots|stupid|useless|bastard|fuck|fucking|shit|scam|scammer|fraud|"
+    r"bewakoof|gadha|bakwas|faltu|chutiya|harami|waste|wasting|hell|damn|bitch|"
+    r"asshole|moron|thief|chor|nonsense|pathetic)\b"
+    r"|मुर्ख|मूर्ख|बेवकूफ|धोखा|பயனற்ற|முட்டாள்)",
     re.IGNORECASE,
 )
 
@@ -182,6 +229,12 @@ def _format_invalid_date_msg(lang: str, error_code: str, suggested: list[str]) -
             "hinglish": "Sunday ko delivery available nahi hoti.",
             "hi": "रविवार को डिलीवरी उपलब्ध नहीं है।",
             "ta": "ஞாயிற்றுக்கிழமை டெலிவரி இல்லை.",
+        },
+        "TODAY": {
+            "en": "Delivery cannot be scheduled for today.",
+            "hinglish": "Aaj ke liye delivery schedule nahi ho sakti.",
+            "hi": "आज के लिए डिलीवरी शेड्यूल नहीं की जा सकती।",
+            "ta": "இன்றைய தேதிக்கு டெலிவரி பதிவு செய்ய முடியாது.",
         },
         "TOO_FAR": {
             "en": "That date is outside our re-attempt window.",
@@ -984,6 +1037,93 @@ class ConversationOrchestrator:
                 await session.commit()
                 return {"messages": [{"text": clarify_msg}]}
 
+            # --- Deterministic Explicit Invalid-Date Guard (Sunday / Today, 0 LLM calls) ---
+            if (
+                conv.status == "active"
+                and conv.pending_action is None
+                and not parse_result.extracted_any
+            ):
+                guard_today_ist = get_ist_today(now)
+                guard_valid_dates = get_valid_reattempt_dates(
+                    now_ist=now,
+                    max_days=brand_policy.max_reattempt_days,
+                )
+                invalid_day_kind = detect_explicit_invalid_date(
+                    clean_text, guard_valid_dates, guard_today_ist
+                )
+                if invalid_day_kind is not None:
+                    detected_lang = _detect_script_language(text, conv.language)
+                    conv.language = detected_lang
+                    new_date_count = int(conv.retry_counters_json.get("date", 0)) + 1
+                    conv.retry_counters_json["date"] = new_date_count
+                    flag_modified(conv, "retry_counters_json")
+                    if new_date_count >= 3:
+                        conv.pending_action = None
+                        conv.pending_payload_json = None
+                        conv.status = "needs_human"
+                        conv.needs_human = True
+                        conv.escalation_reason = "date_retry_exceeded"
+                        await record_timeline_event(
+                            session,
+                            awb=conv.awb,
+                            conversation_id=conv.id,
+                            event_type="ESCALATED",
+                            detail={"reason": "date_retry_exceeded"},
+                        )
+                        self._sync_agent_state(
+                            conv,
+                            shipment,
+                            phase="ESCALATED",
+                            last_turn_event="RETRY_CAP_ESCALATED",
+                        )
+                        cap_block = render_state_block(
+                            "RETRY_CAP_ESCALATED",
+                            language=detected_lang,
+                            tone=brand_policy.tone,
+                            brand=brand_policy.display_name,
+                            item_summary=self._summarize_items(shipment),
+                            cod_amount=shipment.cod_amount,
+                            ops_contact=brand_policy.ops_contact,
+                        )
+                        await self._save_msg(
+                            session,
+                            conversation_id=conv.id,
+                            sender="ai",
+                            masked_text=cap_block,
+                            display_text=cap_block,
+                            intent="reattempt",
+                        )
+                        conv.last_agent_msg_at = now
+                        await session.commit()
+                        return {"messages": [{"text": cap_block}]}
+                    err_key = (
+                        "SUNDAY"
+                        if (invalid_day_kind == "sunday" or guard_today_ist.weekday() == 6)
+                        else "TODAY"
+                    )
+                    inv_date_msg = _format_invalid_date_msg(
+                        detected_lang,
+                        err_key,
+                        [d.isoformat() for d in guard_valid_dates],
+                    )
+                    self._sync_agent_state(
+                        conv,
+                        shipment,
+                        phase="OPEN",
+                        last_turn_event="OPEN_TURN",
+                    )
+                    await self._save_msg(
+                        session,
+                        conversation_id=conv.id,
+                        sender="ai",
+                        masked_text=inv_date_msg,
+                        display_text=inv_date_msg,
+                        intent="reattempt",
+                    )
+                    conv.last_agent_msg_at = now
+                    await session.commit()
+                    return {"messages": [{"text": inv_date_msg}]}
+
             # --- Already-Resolved Guard (prevents duplicate writes on repeated "Yes, correct") ---
             if (
                 conv.status == "resolved"
@@ -1433,20 +1573,41 @@ class ConversationOrchestrator:
                     )
                 elif intent == "close_politely":
                     reply_masked = append_ops_contact_if_missing(reply_masked, brand_policy.ops_contact)
-                    conv.status = "closed_abusive"
-                    conv.outcome_action = "close_politely"
-                    conv.rescued = False
-                    conv.needs_human = True
-                    conv.escalation_reason = "abusive_customer"
-                    conv.resolved_at = now
+                    is_polite_agent_req = bool(
+                        _POLITE_HUMAN_REQ_RE.search(clean_text)
+                        and not _ABUSE_TOKENS_RE.search(clean_text)
+                    )
                     conv.pending_action = None
                     conv.pending_payload_json = None
-                    self._sync_agent_state(
-                        conv,
-                        shipment,
-                        phase="CLOSED_ABUSIVE",
-                        last_turn_event="OPEN_TURN",
-                    )
+                    conv.needs_human = True
+                    if is_polite_agent_req:
+                        conv.status = "needs_human"
+                        conv.escalation_reason = "customer_requested_agent"
+                        await record_timeline_event(
+                            session,
+                            awb=conv.awb,
+                            conversation_id=conv.id,
+                            event_type="ESCALATED_HUMAN_REQUEST",
+                            detail={"reason": "customer_requested_agent"},
+                        )
+                        self._sync_agent_state(
+                            conv,
+                            shipment,
+                            phase="ESCALATED",
+                            last_turn_event="OPEN_TURN",
+                        )
+                    else:
+                        conv.status = "closed_abusive"
+                        conv.outcome_action = "close_politely"
+                        conv.rescued = False
+                        conv.escalation_reason = "abusive_customer"
+                        conv.resolved_at = now
+                        self._sync_agent_state(
+                            conv,
+                            shipment,
+                            phase="CLOSED_ABUSIVE",
+                            last_turn_event="OPEN_TURN",
+                        )
                 elif intent in ("no_promise", "redirect", "clarify"):
                     conv.pending_action = None
                     conv.pending_payload_json = None
@@ -1475,6 +1636,7 @@ class ConversationOrchestrator:
                     ops_contact=brand_policy.ops_contact,
                     orig_city=shipment.orig_city,
                     current_pincode=shipment.current_pincode,
+                    is_cod=((shipment.payment_mode or "").upper() == "COD"),
                 )
                 reply_masked = stitch_framed_reply(
                     empathy_prefix,
@@ -1483,7 +1645,7 @@ class ConversationOrchestrator:
                     language=conv.language,
                 )
 
-            # --- Output Safety Guard + OPEN_TURN Claim Guard + Edge Re-Hydration ---
+            # --- Output Safety Guard + OPEN_TURN Claim Guard + Phantom Confirm Guard + Edge Re-Hydration ---
             if not committed_this_turn and conv.pending_action is None and framed_event is None:
                 reply_masked, claim_blocked = enforce_open_turn_no_claim(
                     reply_masked, language=conv.language
@@ -1494,6 +1656,17 @@ class ConversationOrchestrator:
                         awb=conv.awb,
                         conversation_id=conv.id,
                         event_type="OPEN_CLAIM_GUARD_BLOCKED",
+                        detail={"language": conv.language},
+                    )
+                elif conv.status == "active" and _PHANTOM_CONFIRM_RE.search(reply_masked):
+                    reply_masked = _CLARIFY_MISSING_INPUT_MSG.get(
+                        conv.language, _CLARIFY_MISSING_INPUT_MSG["en"]
+                    )
+                    await record_timeline_event(
+                        session,
+                        awb=conv.awb,
+                        conversation_id=conv.id,
+                        event_type="PHANTOM_CONFIRM_GUARD_BLOCKED",
                         detail={"language": conv.language},
                     )
 
